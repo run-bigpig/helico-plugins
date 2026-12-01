@@ -11,4 +11,10 @@
 | PingCode | [plugins/pingcode](plugins/pingcode) |
 | 禅道 | [plugins/zentao](plugins/zentao) |
 
-已发布的插件安装包见 [Helico Releases](https://github.com/run-bigpig/helico/releases)。
+插件安装包见 [本仓库的 Releases](https://github.com/run-bigpig/helico-plugins/releases)。
+
+## 发布插件
+
+更新 `plugins/<插件>/manifest.json` 的版本后，推送对应的 `<插件>-vX.Y.Z` 标签，例如 `github-v1.2.3`。GitHub Actions 会为 Windows、Linux 和 macOS 生成 ZIP 和 `SHA256SUMS`，再创建 Release。手动运行工作流可以验证打包。
+
+此前的插件安装包仍可在 [Helico 桌面发行页](https://github.com/run-bigpig/helico/releases) 下载。

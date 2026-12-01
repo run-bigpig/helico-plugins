@@ -1,0 +1,101 @@
+name: Plugin release
+
+on:
+  push:
+    tags: ['*-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Plugin tag to build without publishing'
+        type: string
+        default: github-v1.2.2
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      name: ${{ steps.version.outputs.name }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        shell: bash
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^([a-z][a-z0-9-]*)-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
+            echo "Expected PLUGIN-vMAJOR.MINOR.PATCH" >&2
+            exit 1
+          fi
+          printf 'tag=%s\nname=%s\nversion=%s\n' "$TAG" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, arch: amd64 }
+          - { os: linux, arch: arm64 }
+          - { os: windows, arch: amd64 }
+          - { os: darwin, arch: amd64 }
+          - { os: darwin, arch: arm64 }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build plugin ZIP
+        env:
+          PLUGIN: ${{ needs.version.outputs.name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: go run ./cmd/helico-plugin-package -goos "$TARGET_OS" -goarch "$TARGET_ARCH" -version "$VERSION" -out bin/release "$PLUGIN"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-${{ matrix.os }}-${{ matrix.arch }}
+          path: bin/release/*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [version, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.version.outputs.tag }}
+      PLUGIN: ${{ needs.version.outputs.name }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: plugin-*
+          merge-multiple: true
+          path: release
+      - name: Publish GitHub Release
+        shell: bash
+        run: |
+          prefix="helico.$PLUGIN-$VERSION"
+          assets=()
+          for target in linux-amd64 linux-arm64 windows-amd64 darwin-amd64 darwin-arm64; do
+            assets+=("$prefix-$target.zip")
+          done
+          cd release
+          sha256sum "${assets[@]}" > SHA256SUMS
+          gh release create "$TAG" --verify-tag --generate-notes "${assets[@]}" SHA256SUMS
