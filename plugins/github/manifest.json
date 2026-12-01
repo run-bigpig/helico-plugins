@@ -1,0 +1,40 @@
+{
+  "id": "helico.github",
+  "version": "1.2.2",
+  "engines": {
+    "helico": ">=0.20.0-beta.2 <1.0.0"
+  },
+  "contributes": {
+    "sources": [
+      {
+        "id": "github",
+        "commentSync": 1,
+        "name": "GitHub",
+        "settings": [
+          {
+            "key": "query",
+            "type": "text",
+            "label": "筛选条件",
+            "required": true,
+            "default": "assignee:@me is:open",
+            "mono": true,
+            "hint": "GitHub 搜索条件。默认同步分配给你的开放 issue 和 PR。可加 org:组织名、label:bug 或 is:pr。每 15 分钟按更新时间同步。",
+            "translations": {
+              "en": {
+                "label": "Filter",
+                "hint": "GitHub search query. Syncs open issues and PRs assigned to you by default. Add org:organization, label:bug, or is:pr. Syncs every 15 minutes in update order."
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "entry": {
+    "runtime": "go",
+    "main": "helico-plugin-github"
+  },
+  "env": [
+    "HELICOPLUGIN_GITHUB_TOKEN"
+  ]
+}

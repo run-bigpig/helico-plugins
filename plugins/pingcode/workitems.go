@@ -1,0 +1,207 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"math"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/run-bigpig/helico-plugins/sdk/plugin"
+	"github.com/run-bigpig/helico-plugins/sdk/source"
+)
+
+const inboxLimit = 200
+
+type named struct {
+	ID, Name string
+}
+
+type person struct {
+	Name        string
+	DisplayName string `json:"display_name"`
+}
+
+func (user person) label() string { return cmp.Or(user.DisplayName, user.Name) }
+
+type workItem struct {
+	ID              string
+	ShortID         string `json:"short_id"`
+	WholeIdentifier string `json:"whole_identifier"`
+	HTMLURL         string `json:"html_url"`
+	Title           string
+	Description     string
+	Project         named
+	Type            named
+	State           struct{ Name, Type string }
+	Priority        named
+	Assignee        person
+	UpdatedAt       int64 `json:"updated_at"`
+}
+
+func timestamp(seconds int64) *int64 {
+	if seconds <= 0 || seconds > math.MaxInt64/1000 {
+		return nil
+	}
+	millis := seconds * 1000
+	return &millis
+}
+
+func stateCategory(value string) string {
+	switch value {
+	case "pending":
+		return "todo"
+	case "in_progress":
+		return "doing"
+	case "completed", "closed":
+		return "done"
+	default:
+		return "unknown"
+	}
+}
+
+func (row workItem) summary() (source.Issue, error) {
+	issue := source.Issue{
+		Key: row.ID, Title: source.ClipText(row.Title, 200), URL: row.HTMLURL,
+		Status: source.ClipText(row.State.Name, 100), StatusCategory: stateCategory(row.State.Type),
+		Type: source.ClipText(row.Type.Name, 100), UpdatedAt: timestamp(row.UpdatedAt),
+	}
+	if row.Priority.Name != "" {
+		priority := source.ClipText(row.Priority.Name, 100)
+		issue.Priority = &priority
+	}
+	address, err := url.Parse(row.HTMLURL)
+	if !itemKey.MatchString(row.ID) || !issue.Valid() || err != nil || !webAddress(address) {
+		return issue, fault("request-failed", "PingCode 返回了无效的工作项数据")
+	}
+	return issue, nil
+}
+
+func (client apiClient) list(ctx context.Context, settings map[string]string) ([]source.Issue, error) {
+	query := url.Values{"project_id": {client.projectID}}
+	for _, filter := range []struct{ param, setting string }{
+		{"assignee_id", "assigneeId"}, {"type_id", "typeId"}, {"state_id", "stateId"},
+	} {
+		if value := settings[filter.setting]; value != "" {
+			query.Set(filter.param, value)
+		}
+	}
+	result := []source.Issue{}
+	seen := map[string]bool{}
+	err := eachPage(ctx, client, workitemsPath, query, func(rows []workItem) error {
+		for _, row := range rows {
+			if row.Project.ID != client.projectID {
+				return fault("request-failed", "PingCode 返回的工作项不属于已配置的项目")
+			}
+			issue, err := row.summary()
+			if err != nil {
+				return err
+			}
+			if !seen[issue.Key] {
+				result = append(result, issue)
+				seen[issue.Key] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	value := func(at *int64) int64 {
+		if at != nil {
+			return *at
+		}
+		return 0
+	}
+	slices.SortFunc(result, func(first, second source.Issue) int {
+		return cmp.Or(cmp.Compare(value(second.UpdatedAt), value(first.UpdatedAt)), cmp.Compare(first.Key, second.Key))
+	})
+	return result[:min(inboxLimit, len(result))], nil
+}
+
+func (client apiClient) workItem(ctx context.Context, key string) (workItem, error) {
+	var row workItem
+	if !itemKey.MatchString(key) {
+		return row, fault("invalid-key", "请输入有效的 PingCode 工作项编号或 ID")
+	}
+	if err := client.get(ctx, workitemsPath+"/"+url.PathEscape(key), nil, &row); err != nil {
+		return row, err
+	}
+	if row.Project.ID != client.projectID {
+		return row, fault("not-found", "该 PingCode 工作项不属于已配置的项目")
+	}
+	if key != row.ID && key != row.ShortID && (row.WholeIdentifier == "" || !strings.EqualFold(key, row.WholeIdentifier)) {
+		return row, fault("request-failed", "PingCode 返回的工作项与请求编号不符")
+	}
+	return row, nil
+}
+
+type issueDetail struct {
+	source.Issue
+	Markdown       string              `json:"markdown"`
+	Images         []imageData         `json:"images"`
+	ImagesDeferred int                 `json:"imagesDeferred,omitempty"`
+	CommentState   plugin.CommentState `json:"commentState"`
+}
+
+func (client apiClient) fetch(ctx context.Context, key string, images bool) (issueDetail, error) {
+	row, err := client.workItem(ctx, key)
+	if err != nil {
+		return issueDetail{}, err
+	}
+	summary, err := row.summary()
+	if err != nil {
+		return issueDetail{}, err
+	}
+	comments, err := client.readComments(ctx, row, plugin.CommentCheckpoint{})
+	if err != nil {
+		return issueDetail{}, err
+	}
+	state := plugin.LatestCommentState(comments.comments)
+	if err := client.commentAttachments(ctx, row.ID, state.Comments, comments); err != nil {
+		return issueDetail{}, err
+	}
+
+	files, err := client.attachments(ctx, row.ID, "")
+	if err != nil {
+		if ctx.Err() != nil {
+			return issueDetail{}, ctx.Err()
+		}
+		// A failed attachment list still leaves the work item and its comments usable.
+	}
+	detail := issueDetail{Issue: summary, Images: []imageData{}, CommentState: state}
+	fileLines := client.snapshotAttachments(ctx, &detail, files, images)
+	if ctx.Err() != nil {
+		return issueDetail{}, ctx.Err()
+	}
+	if err != nil {
+		fileLines = append(fileLines, "未能获取附件列表。")
+	}
+	detail.Markdown = snapshot(row, fileLines, state.Comments)
+	return detail, nil
+}
+
+func snapshot(row workItem, files []string, comments []plugin.Comment) string {
+	var sections []string
+	if row.WholeIdentifier != "" {
+		sections = append(sections, "**工作项编号** "+plainMarkdown(row.WholeIdentifier))
+	}
+	if assignee := row.Assignee.label(); assignee != "" {
+		sections = append(sections, "**负责人** "+plainMarkdown(assignee))
+	}
+	if description := richMarkdown(row.Description); description != "" {
+		sections = append(sections, description)
+	}
+	if len(files) > 0 {
+		sections = append(sections, "## 附件\n\n"+strings.Join(files, "\n"))
+	}
+	if len(comments) > 0 {
+		sections = append(sections, "## 最近评论")
+		for _, comment := range comments {
+			sections = append(sections, fmt.Sprintf("### %s\n\n%s", plainMarkdown(comment.Author), comment.Markdown))
+		}
+	}
+	return source.ClipText(strings.Join(sections, "\n\n"), 50_000)
+}

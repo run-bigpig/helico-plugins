@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package helico.plugin.v1;
+
+option go_package = "github.com/run-bigpig/helico-plugins/sdk/plugin/v1;pluginv1";
+
+service NativePlugin {
+  rpc Handshake(HandshakeRequest) returns (Identity);
+  rpc Invoke(Invocation) returns (Result);
+}
+
+service HostCallbacks {
+  rpc Notify(CallbackRequest) returns (Result);
+  rpc Prompt(CallbackRequest) returns (Result);
+  rpc Browser(CallbackRequest) returns (Result);
+}
+
+message HandshakeRequest {
+  uint32 protocol_version = 1;
+  repeated string features = 2;
+}
+
+message Identity {
+  uint32 protocol_version = 1;
+  string id = 2;
+  string version = 3;
+  repeated string sources = 4;
+  repeated string pages = 5;
+}
+
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  OPERATION_NORMALIZE_SETTINGS = 1;
+  OPERATION_NORMALIZE_KEY = 2;
+  OPERATION_ENV_CREDENTIAL = 3;
+  OPERATION_LOGIN = 4;
+  OPERATION_LIST = 5;
+  OPERATION_FETCH = 6;
+  OPERATION_COMMENTS = 7;
+  OPERATION_IMAGE = 8;
+  OPERATION_PAGE = 9;
+}
+
+message Invocation {
+  Operation operation = 1;
+  bytes params_json = 2;
+  uint32 callback_id = 3;
+}
+
+message CallbackRequest {
+  bytes params_json = 1;
+}
+
+message Result {
+  oneof response {
+    bytes result_json = 1;
+    bytes problem_json = 2;
+  }
+}

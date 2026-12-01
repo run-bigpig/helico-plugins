@@ -1,0 +1,78 @@
+{
+  "id": "helico.pingcode",
+  "version": "0.1.0",
+  "engines": {
+    "helico": ">=0.22.0-0 <1.0.0"
+  },
+  "contributes": {
+    "sources": [
+      {
+        "id": "pingcode",
+        "name": "PingCode",
+        "commentSync": 1,
+        "settings": [
+          {
+            "key": "apiBase",
+            "type": "url",
+            "label": "REST API 地址",
+            "required": true,
+            "bindsCredential": true,
+            "default": "https://open.pingcode.com/v2",
+            "hint": "私有部署请填写 https://你的域名/open/v2。修改地址后需要重新登录。",
+            "translations": {
+              "en": {
+                "label": "REST API URL",
+                "hint": "For self-hosted PingCode, enter https://your-domain/open/v2. Changing the URL signs you out."
+              }
+            }
+          },
+          {
+            "key": "projectId",
+            "type": "text",
+            "label": "项目 ID",
+            "required": true,
+            "mono": true,
+            "hint": "填写 PingCode REST API 返回的项目 ID。",
+            "translations": {
+              "en": {
+                "label": "Project ID",
+                "hint": "Enter the project ID returned by the PingCode REST API."
+              }
+            }
+          },
+          {
+            "key": "assigneeId",
+            "type": "text",
+            "label": "负责人 ID",
+            "required": false,
+            "default": "",
+            "mono": true,
+            "translations": { "en": { "label": "Assignee ID" } }
+          },
+          {
+            "key": "typeId",
+            "type": "text",
+            "label": "工作项类型 ID",
+            "required": false,
+            "default": "",
+            "mono": true,
+            "translations": { "en": { "label": "Work item type ID" } }
+          },
+          {
+            "key": "stateId",
+            "type": "text",
+            "label": "状态 ID",
+            "required": false,
+            "default": "",
+            "mono": true,
+            "translations": { "en": { "label": "State ID" } }
+          }
+        ]
+      }
+    ]
+  },
+  "entry": {
+    "runtime": "go",
+    "main": "helico-plugin-pingcode"
+  }
+}
