@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/run-bigpig/helico-plugins/sdk/plugin"
+	"github.com/run-bigpig/helico-plugins/sdk/source"
 )
 
 const personalAccessTokenDoc = "https://open.pingcode.com/#api-%E4%BD%BF%E7%94%A8%E4%B8%AA%E4%BA%BA%E8%AE%BF%E9%97%AE%E4%BB%A4%E7%89%8C"
@@ -35,15 +36,15 @@ func parseTokenInput(input string) personalAccessToken {
 	return personalAccessToken(value)
 }
 
-func (client apiClient) login(ctx context.Context, host plugin.Host) (json.RawMessage, error) {
+func (client apiClient) login(ctx context.Context, host plugin.Host, previousProject string) (json.RawMessage, error) {
 	english := map[string]string{
 		"label": "PingCode personal access token",
-		"hint":  "Create a token in PingCode personal settings and grant the pcp:read:pjm:workitem scope.",
+		"hint":  "Grant the pcp:read:pjm:project and pcp:read:pjm:workitem scopes in PingCode personal settings.",
 	}
 	prompt := map[string]any{
 		"kind":         "secret",
 		"label":        "PingCode 个人访问令牌",
-		"hint":         "在 PingCode 个人设置创建令牌，设置有效期并授予 pcp:read:pjm:workitem 作用域。",
+		"hint":         "在 PingCode 个人设置创建令牌，授予 pcp:read:pjm:project 和 pcp:read:pjm:workitem 作用域。",
 		"translations": map[string]any{"en": english},
 		"link": map[string]any{
 			"url":          personalAccessTokenDoc,
@@ -70,31 +71,45 @@ func (client apiClient) login(ctx context.Context, host plugin.Host) (json.RawMe
 			english["error"] = "Enter a valid personal access token."
 			continue
 		}
-		if err := client.verifyWorkItemAccess(ctx); err != nil {
+		projects, err := client.projects(ctx)
+		if err != nil {
 			var problem *plugin.Problem
-			if !errors.As(err, &problem) || problem.Code != "auth-failed" || attempt == 2 {
+			if !errors.As(err, &problem) || problem.Code != "auth-failed" && problem.Code != "forbidden" || attempt == 2 {
 				return nil, err
 			}
 			prompt["error"] = problem.Message
-			english["error"] = "PingCode rejected this token. Check whether it has expired or was revoked."
+			english["error"] = "PingCode rejected the project list request. Check the token and its project read scope."
 			continue
 		}
+		selected, err := chooseProjects(ctx, host, projects, previousProject)
+		if err != nil {
+			return nil, err
+		}
+		credential := plugin.TokenCredential(string(client.token))
+		ids, names := make([]string, 0, len(selected)), make([]string, 0, len(selected))
+		for _, project := range selected {
+			if err := client.verifyWorkItemAccess(ctx, project.ID); err != nil {
+				return nil, err
+			}
+			ids, names = append(ids, project.ID), append(names, project.Name)
+		}
+		credential.Payload["projectIds"] = strings.Join(ids, ",")
 		return json.Marshal(struct {
 			Credential plugin.SourceCredential `json:"credential"`
 			Account    string                  `json:"account"`
-		}{Credential: plugin.TokenCredential(string(client.token)), Account: "PingCode"})
+		}{Credential: credential, Account: source.ClipText(strings.Join(names, "、"), 200)})
 	}
 	return nil, fault("auth-failed", "请输入有效的 PingCode 个人访问令牌")
 }
 
-func (client apiClient) verifyWorkItemAccess(ctx context.Context) error {
-	query := url.Values{"project_id": {client.projectID}}
+func (client apiClient) verifyWorkItemAccess(ctx context.Context, projectID string) error {
+	query := url.Values{"project_id": {projectID}}
 	reply, err := readPage[workItem](ctx, client, workitemsPath, query, 0, 1)
 	if err != nil {
 		return err
 	}
 	for _, item := range reply.Values {
-		if item.Project.ID != client.projectID || !itemKey.MatchString(item.ID) {
+		if item.Project.ID != projectID || !itemKey.MatchString(item.ID) {
 			return fault("request-failed", "PingCode 返回的工作项与配置的项目不符")
 		}
 	}

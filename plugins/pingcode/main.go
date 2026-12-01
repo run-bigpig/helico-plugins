@@ -48,11 +48,16 @@ func normalizeSettings(values map[string]string) (map[string]string, error) {
 		return nil, err
 	}
 	settings := map[string]string{"apiBase": base}
+	// Preserve existing settings so the host can verify upgrades and rollbacks.
 	for _, field := range []struct{ key, label string }{
 		{"projectId", "项目"}, {"assigneeId", "负责人"}, {"typeId", "工作项类型"}, {"stateId", "状态"},
 	} {
-		value := strings.TrimSpace(values[field.key])
-		if (value != "" || field.key == "projectId") && !itemKey.MatchString(value) {
+		saved, exists := values[field.key]
+		if !exists {
+			continue
+		}
+		value := strings.TrimSpace(saved)
+		if value != "" && !itemKey.MatchString(value) {
 			return nil, fault("invalid-settings", "请填写有效的 PingCode "+field.label+" ID")
 		}
 		settings[field.key] = value
@@ -116,13 +121,26 @@ func (provider pingcodePlugin) Invoke(ctx context.Context, operation pluginv1.Op
 	if operation == pluginv1.Operation_OPERATION_NORMALIZE_SETTINGS {
 		return json.Marshal(settings)
 	}
-	client := apiClient{base: settings["apiBase"], projectID: settings["projectId"], http: provider.http}
+	client := apiClient{base: settings["apiBase"], http: provider.http}
 	if operation == pluginv1.Operation_OPERATION_LOGIN {
-		return client.login(ctx, host)
+		return client.login(ctx, host, settings["projectId"])
 	}
 	client.token = personalAccessToken(request.Credential.Payload["token"])
 	if request.Credential.Kind != "token" || !client.token.valid() {
 		return nil, fault("not-configured", "请先登录 PingCode")
+	}
+	projects := request.Credential.Payload["projectIds"]
+	if projects == "" {
+		projects = settings["projectId"]
+	}
+	if projects == "" {
+		return nil, fault("not-configured", "请登录 PingCode 并选择要同步的项目")
+	}
+	client.projectIDs = strings.Split(projects, ",")
+	for _, id := range client.projectIDs {
+		if !itemKey.MatchString(id) {
+			return nil, fault("invalid-settings", "PingCode 项目配置无效，请重新登录并选择项目")
+		}
 	}
 	var result any
 	switch operation {

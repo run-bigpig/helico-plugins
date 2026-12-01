@@ -18,6 +18,7 @@ import (
 
 const (
 	inboxLimit              = 200
+	concurrentProjects      = 3
 	concurrentWorkItemPages = 10
 )
 
@@ -86,11 +87,32 @@ func (row workItem) summary() (source.Issue, error) {
 }
 
 func (client apiClient) list(ctx context.Context, settings map[string]string) ([]source.Issue, error) {
-	query := url.Values{"project_id": {client.projectID}}
+	results := make([][]source.Issue, len(client.projectIDs))
+	group, listContext := errgroup.WithContext(ctx)
+	group.SetLimit(concurrentProjects)
+	for index, projectID := range client.projectIDs {
+		group.Go(func() error {
+			items, err := client.listProject(listContext, projectID, settings)
+			results[index] = items
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	result := []source.Issue{}
+	for _, items := range results {
+		result = append(result, items...)
+	}
+	return latestIssues(result), nil
+}
+
+func (client apiClient) listProject(ctx context.Context, projectID string, settings map[string]string) ([]source.Issue, error) {
+	query := url.Values{"project_id": {projectID}}
 	for _, filter := range []struct{ param, setting string }{
 		{"assignee_id", "assigneeId"}, {"type_id", "typeId"}, {"state_id", "stateId"},
 	} {
-		if value := settings[filter.setting]; value != "" {
+		if value := settings[filter.setting]; projectID == settings["projectId"] && value != "" {
 			query.Set(filter.param, value)
 		}
 	}
@@ -98,7 +120,7 @@ func (client apiClient) list(ctx context.Context, settings map[string]string) ([
 	seen := map[string]bool{}
 	err := client.readWorkItemPages(ctx, query, func(rows []workItem) error {
 		for _, row := range rows {
-			if row.Project.ID != client.projectID {
+			if row.Project.ID != projectID {
 				return fault("request-failed", "PingCode 返回的工作项不属于已配置的项目")
 			}
 			issue, err := row.summary()
@@ -115,6 +137,10 @@ func (client apiClient) list(ctx context.Context, settings map[string]string) ([
 	if err != nil {
 		return nil, err
 	}
+	return latestIssues(result), nil
+}
+
+func latestIssues(result []source.Issue) []source.Issue {
 	value := func(at *int64) int64 {
 		if at != nil {
 			return *at
@@ -124,7 +150,7 @@ func (client apiClient) list(ctx context.Context, settings map[string]string) ([
 	slices.SortFunc(result, func(first, second source.Issue) int {
 		return cmp.Or(cmp.Compare(value(second.UpdatedAt), value(first.UpdatedAt)), cmp.Compare(first.Key, second.Key))
 	})
-	return result[:min(inboxLimit, len(result))], nil
+	return result[:min(inboxLimit, len(result))]
 }
 
 func (client apiClient) readWorkItemPages(ctx context.Context, query url.Values, collect func([]workItem) error) error {
@@ -176,7 +202,7 @@ func (client apiClient) workItem(ctx context.Context, key string) (workItem, err
 	if err := client.get(ctx, workitemsPath+"/"+url.PathEscape(key), nil, &row); err != nil {
 		return row, err
 	}
-	if row.Project.ID != client.projectID {
+	if !slices.Contains(client.projectIDs, row.Project.ID) {
 		return row, fault("not-found", "该 PingCode 工作项不属于已配置的项目")
 	}
 	if key != row.ID && key != row.ShortID && (row.WholeIdentifier == "" || !strings.EqualFold(key, row.WholeIdentifier)) {

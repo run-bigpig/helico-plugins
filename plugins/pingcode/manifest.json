@@ -1,6 +1,6 @@
 {
   "id": "helico.pingcode",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "engines": {
     "helico": ">=0.22.0-0 <1.0.0"
   },
@@ -25,47 +25,6 @@
                 "hint": "For PingCode Cloud, enter your team site. For self-hosted PingCode, use https://your-domain/open. Changing the API endpoint signs you out."
               }
             }
-          },
-          {
-            "key": "projectId",
-            "type": "text",
-            "label": "项目 ID",
-            "required": true,
-            "mono": true,
-            "hint": "填写 PingCode REST API 返回的项目 ID。",
-            "translations": {
-              "en": {
-                "label": "Project ID",
-                "hint": "Enter the project ID returned by the PingCode REST API."
-              }
-            }
-          },
-          {
-            "key": "assigneeId",
-            "type": "text",
-            "label": "负责人 ID",
-            "required": false,
-            "default": "",
-            "mono": true,
-            "translations": { "en": { "label": "Assignee ID" } }
-          },
-          {
-            "key": "typeId",
-            "type": "text",
-            "label": "工作项类型 ID",
-            "required": false,
-            "default": "",
-            "mono": true,
-            "translations": { "en": { "label": "Work item type ID" } }
-          },
-          {
-            "key": "stateId",
-            "type": "text",
-            "label": "状态 ID",
-            "required": false,
-            "default": "",
-            "mono": true,
-            "translations": { "en": { "label": "State ID" } }
           }
         ]
       }

@@ -15,6 +15,7 @@ import (
 
 const (
 	workitemsPath    = "/pjm/workitems"
+	projectsPath     = "/pjm/projects"
 	commentsPath     = "/comments"
 	attachmentsPath  = "/attachments"
 	maxResponseBytes = 8 * 1024 * 1024
@@ -23,9 +24,10 @@ const (
 )
 
 type apiClient struct {
-	base, projectID string
-	token           personalAccessToken
-	http            *http.Client
+	base       string
+	projectIDs []string
+	token      personalAccessToken
+	http       *http.Client
 }
 
 func newGET(ctx context.Context, address, accept string) (*http.Request, error) {
