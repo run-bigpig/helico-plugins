@@ -17,4 +17,4 @@
 
 更新 `plugins/<插件>/manifest.json` 的版本后，推送对应的 `<插件>-vX.Y.Z` 标签，例如 `github-v1.2.3`。GitHub Actions 会为 Windows、Linux 和 macOS 生成 ZIP 和 `SHA256SUMS`，再创建 Release。手动运行工作流可以验证打包。
 
-此前的插件安装包仍可在 [Helico 桌面发行页](https://github.com/run-bigpig/helico/releases) 下载。
+历史插件安装包也保留在 [本仓库的 Releases](https://github.com/run-bigpig/helico-plugins/releases)。
