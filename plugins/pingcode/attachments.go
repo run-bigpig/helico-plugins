@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -77,18 +78,6 @@ func (client apiClient) commentImage(ctx context.Context, key, ref string) (imag
 	return client.downloadImage(ctx, file, maxAttachmentBytes)
 }
 
-func origin(address *url.URL) string {
-	port := address.Port()
-	if port == "" {
-		if address.Scheme == "https" {
-			port = "443"
-		} else {
-			port = "80"
-		}
-	}
-	return address.Scheme + "://" + strings.ToLower(address.Hostname()) + ":" + port
-}
-
 func (client apiClient) downloadImage(ctx context.Context, file attachment, limit int64) (imageData, error) {
 	if file.Size > limit {
 		return imageData{}, fault("response-too-large", "PingCode 图片附件过大")
@@ -98,13 +87,15 @@ func (client apiClient) downloadImage(ctx context.Context, file attachment, limi
 	if file.DownloadURL == "" || err != nil {
 		return imageData{}, fault("request-failed", "PingCode 图片地址无效")
 	}
-	authorized := true
 	for redirects := 0; redirects <= 3; redirects++ {
 		if !webAddress(address) || base.Scheme == "https" && address.Scheme != "https" {
 			return imageData{}, fault("request-failed", "PingCode 图片地址无效")
 		}
-		authorized = authorized && origin(address) == origin(base)
-		response, err := client.request(ctx, address.String(), "image/*", authorized)
+		request, err := newGET(ctx, address.String(), "image/*")
+		if err != nil {
+			return imageData{}, err
+		}
+		response, err := client.send(request)
 		if err != nil {
 			return imageData{}, err
 		}
@@ -127,7 +118,7 @@ func (client apiClient) downloadImage(ctx context.Context, file attachment, limi
 			address = next
 		default:
 			response.Body.Close()
-			return imageData{}, pingcodeFailure(response)
+			return imageData{}, fault("request-failed", fmt.Sprintf("PingCode 图片下载失败（HTTP %d）", response.StatusCode))
 		}
 	}
 	return imageData{}, fault("request-failed", "PingCode 图片重定向次数过多")

@@ -4,16 +4,22 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"slices"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/run-bigpig/helico-plugins/sdk/plugin"
 	"github.com/run-bigpig/helico-plugins/sdk/source"
 )
 
-const inboxLimit = 200
+const (
+	inboxLimit              = 200
+	concurrentWorkItemPages = 10
+)
 
 type named struct {
 	ID, Name string
@@ -90,7 +96,7 @@ func (client apiClient) list(ctx context.Context, settings map[string]string) ([
 	}
 	result := []source.Issue{}
 	seen := map[string]bool{}
-	err := eachPage(ctx, client, workitemsPath, query, func(rows []workItem) error {
+	err := client.readWorkItemPages(ctx, query, func(rows []workItem) error {
 		for _, row := range rows {
 			if row.Project.ID != client.projectID {
 				return fault("request-failed", "PingCode 返回的工作项不属于已配置的项目")
@@ -119,6 +125,47 @@ func (client apiClient) list(ctx context.Context, settings map[string]string) ([
 		return cmp.Or(cmp.Compare(value(second.UpdatedAt), value(first.UpdatedAt)), cmp.Compare(first.Key, second.Key))
 	})
 	return result[:min(inboxLimit, len(result))], nil
+}
+
+func (client apiClient) readWorkItemPages(ctx context.Context, query url.Values, collect func([]workItem) error) error {
+	first, err := readPage[workItem](ctx, client, workitemsPath, query, 0, pageSize)
+	if err != nil {
+		return err
+	}
+	if err := collect(first.Values); err != nil || first.last() {
+		return err
+	}
+	pageCount := (*first.Total-1)/first.Size + 1
+	if pageCount > maxPages {
+		return fault("response-too-large", "PingCode 返回的工作项过多，请缩小同步范围")
+	}
+	for start := 1; start < pageCount; start += concurrentWorkItemPages {
+		end := min(start+concurrentWorkItemPages, pageCount)
+		rows := make([][]workItem, end-start)
+		group, pageContext := errgroup.WithContext(ctx)
+		for index := start; index < end; index++ {
+			group.Go(func() error {
+				reply, err := readPage[workItem](pageContext, client, workitemsPath, maps.Clone(query), index, first.Size)
+				if err != nil {
+					return err
+				}
+				if reply.Size != first.Size {
+					return fault("request-failed", "PingCode 返回的分页大小在查询过程中发生了变化")
+				}
+				rows[index-start] = reply.Values
+				return nil
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return err
+		}
+		for _, items := range rows {
+			if err := collect(items); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (client apiClient) workItem(ctx context.Context, key string) (workItem, error) {

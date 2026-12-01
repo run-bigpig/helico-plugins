@@ -4,7 +4,6 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -44,24 +43,11 @@ func webAddress(address *url.URL) bool {
 }
 
 func normalizeSettings(values map[string]string) (map[string]string, error) {
-	base := strings.TrimSpace(values["apiBase"])
-	if base == "" {
-		base = defaultAPIBase
+	base, err := normalizeAPIBase(values["apiBase"])
+	if err != nil {
+		return nil, err
 	}
-	address, err := url.Parse(base)
-	if err != nil || !webAddress(address) || address.ForceQuery || address.RawQuery != "" || strings.Contains(base, "#") {
-		return nil, fault("invalid-settings", "请填写有效的 PingCode REST API 地址")
-	}
-	address.Path = strings.TrimSuffix(address.Path, "/")
-	if (address.Path != "/v2" && address.Path != "/open/v2") || address.RawPath != "" {
-		return nil, fault("invalid-settings", "PingCode REST API 地址应以 /v2 或 /open/v2 结尾")
-	}
-	address.Host = strings.ToLower(address.Host)
-	if address.Scheme == "https" && address.Port() == "443" || address.Scheme == "http" && address.Port() == "80" {
-		address.Host = strings.TrimSuffix(address.Host, ":"+address.Port())
-	}
-
-	settings := map[string]string{"apiBase": address.String()}
+	settings := map[string]string{"apiBase": base}
 	for _, field := range []struct{ key, label string }{
 		{"projectId", "项目"}, {"assigneeId", "负责人"}, {"typeId", "工作项类型"}, {"stateId", "状态"},
 	} {
@@ -72,6 +58,39 @@ func normalizeSettings(values map[string]string) (map[string]string, error) {
 		settings[field.key] = value
 	}
 	return settings, nil
+}
+
+func normalizeAPIBase(value string) (string, error) {
+	base := strings.TrimSpace(value)
+	if base == "" {
+		base = defaultAPIBase
+	}
+	address, err := url.Parse(base)
+	if err != nil || !webAddress(address) || address.ForceQuery || address.RawQuery != "" || strings.Contains(base, "#") {
+		return "", fault("invalid-settings", "请填写有效的 PingCode REST API 地址")
+	}
+	if address.RawPath != "" {
+		return "", fault("invalid-settings", "请填写有效的 PingCode REST API 地址")
+	}
+	switch strings.TrimSuffix(address.Path, "/") {
+	case "":
+		address.Path = "/open/v2"
+		if strings.HasSuffix(strings.ToLower(address.Hostname()), ".pingcode.com") {
+			return defaultAPIBase, nil
+		}
+	case "/open", "/open/v2":
+		address.Path = "/open/v2"
+	case "/v2":
+		address.Path = "/v2"
+	default:
+		return "", fault("invalid-settings", "请输入 PingCode API 根地址，私有部署可填写 https://你的域名/open")
+	}
+	address.Host = strings.ToLower(address.Host)
+	if address.Scheme == "https" && address.Port() == "443" || address.Scheme == "http" && address.Port() == "80" {
+		address.Host = strings.TrimSuffix(address.Host, ":"+address.Port())
+	}
+
+	return address.String(), nil
 }
 
 func (provider pingcodePlugin) Invoke(ctx context.Context, operation pluginv1.Operation, raw json.RawMessage, host plugin.Host) (json.RawMessage, error) {
@@ -94,17 +113,17 @@ func (provider pingcodePlugin) Invoke(ctx context.Context, operation pluginv1.Op
 	if err != nil {
 		return nil, err
 	}
-	switch operation {
-	case pluginv1.Operation_OPERATION_NORMALIZE_SETTINGS:
+	if operation == pluginv1.Operation_OPERATION_NORMALIZE_SETTINGS {
 		return json.Marshal(settings)
-	case pluginv1.Operation_OPERATION_LOGIN:
-		return provider.login(ctx, host, settings)
 	}
-	token := request.Credential.Payload["token"]
-	if request.Credential.Kind != "token" || !validToken(token) {
+	client := apiClient{base: settings["apiBase"], projectID: settings["projectId"], http: provider.http}
+	if operation == pluginv1.Operation_OPERATION_LOGIN {
+		return client.login(ctx, host)
+	}
+	client.token = personalAccessToken(request.Credential.Payload["token"])
+	if request.Credential.Kind != "token" || !client.token.valid() {
 		return nil, fault("not-configured", "请先登录 PingCode")
 	}
-	client := apiClient{base: settings["apiBase"], projectID: settings["projectId"], token: token, http: provider.http}
 	var result any
 	switch operation {
 	case pluginv1.Operation_OPERATION_LIST:
@@ -122,54 +141,6 @@ func (provider pingcodePlugin) Invoke(ctx context.Context, operation pluginv1.Op
 		return nil, err
 	}
 	return json.Marshal(result)
-}
-
-func validToken(token string) bool {
-	return token != "" && strings.IndexFunc(token, func(r rune) bool { return r <= ' ' || r >= 127 }) == -1
-}
-
-func (provider pingcodePlugin) login(ctx context.Context, host plugin.Host, settings map[string]string) (json.RawMessage, error) {
-	form := map[string]any{
-		"kind":  "secret",
-		"label": "PingCode 个人访问令牌",
-		"hint":  "在 PingCode 个人设置创建令牌，并授予 pcp:read:pjm:workitem 权限。",
-		"translations": map[string]any{"en": map[string]string{
-			"label": "PingCode personal access token",
-			"hint":  "Create a token in PingCode personal settings with the pcp:read:pjm:workitem scope.",
-		}},
-		"link": map[string]any{"url": "https://open.pingcode.com/", "label": "PingCode 开放平台",
-			"translations": map[string]any{"en": map[string]string{"label": "PingCode Open Platform"}}},
-	}
-	for attempt := 1; attempt <= 3; attempt++ {
-		data, err := json.Marshal(form)
-		if err != nil {
-			return nil, err
-		}
-		reply, err := host.Prompt(ctx, data)
-		if err != nil {
-			return nil, err
-		}
-		var answer *string
-		if json.Unmarshal(reply, &answer) != nil || answer == nil {
-			return nil, fault("login-cancelled", "已取消 PingCode 登录")
-		}
-		token := strings.TrimSpace(*answer)
-		if !validToken(token) {
-			form["error"] = "请输入有效的个人访问令牌"
-			continue
-		}
-		client := apiClient{base: settings["apiBase"], projectID: settings["projectId"], token: token, http: provider.http}
-		if _, err := readPage[workItem](ctx, client, workitemsPath, url.Values{"project_id": {client.projectID}}, 0, 1); err != nil {
-			var problem *plugin.Problem
-			if !errors.As(err, &problem) || problem.Code != "auth-failed" || attempt == 3 {
-				return nil, err
-			}
-			form["error"] = problem.Message
-			continue
-		}
-		return json.Marshal(map[string]any{"credential": plugin.TokenCredential(token), "account": "PingCode"})
-	}
-	return nil, fault("auth-failed", "请输入有效的 PingCode 个人访问令牌")
 }
 
 func main() {

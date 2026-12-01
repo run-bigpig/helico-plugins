@@ -1,6 +1,6 @@
 {
   "id": "helico.pingcode",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "engines": {
     "helico": ">=0.22.0-0 <1.0.0"
   },
@@ -18,11 +18,11 @@
             "required": true,
             "bindsCredential": true,
             "default": "https://open.pingcode.com/v2",
-            "hint": "私有部署请填写 https://你的域名/open/v2。修改地址后需要重新登录。",
+            "hint": "公有云可填团队站点地址，私有部署可填 https://你的域名/open。切换 API 地址后需要重新登录。",
             "translations": {
               "en": {
                 "label": "REST API URL",
-                "hint": "For self-hosted PingCode, enter https://your-domain/open/v2. Changing the URL signs you out."
+                "hint": "For PingCode Cloud, enter your team site. For self-hosted PingCode, use https://your-domain/open. Changing the API endpoint signs you out."
               }
             }
           },

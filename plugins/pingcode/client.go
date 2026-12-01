@@ -23,23 +23,25 @@ const (
 )
 
 type apiClient struct {
-	base, projectID, token string
-	http                   *http.Client
+	base, projectID string
+	token           personalAccessToken
+	http            *http.Client
 }
 
-func (client apiClient) request(ctx context.Context, address, accept string, authorize bool) (*http.Response, error) {
+func newGET(ctx context.Context, address, accept string) (*http.Request, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, fault("request-failed", "无效的 PingCode 请求地址")
 	}
 	request.Header.Set("Accept", accept)
-	if authorize {
-		request.Header.Set("Authorization", "Bearer "+client.token)
-	}
+	return request, nil
+}
+
+func (client apiClient) send(request *http.Request) (*http.Response, error) {
 	response, err := client.http.Do(request)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if request.Context().Err() != nil {
+			return nil, request.Context().Err()
 		}
 		return nil, fault("request-failed", "无法连接 PingCode，请检查地址和网络")
 	}
@@ -73,12 +75,19 @@ func retryAfter(header http.Header) (int64, bool) {
 	return 0, false
 }
 
-func pingcodeFailure(response *http.Response) error {
+func apiFailure(response *http.Response) error {
+	defer response.Body.Close()
 	switch response.StatusCode {
 	case http.StatusBadRequest:
+		var detail struct {
+			Code string `json:"code"`
+		}
+		if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&detail) == nil && detail.Code == "100025" {
+			return fault("request-failed", "PingCode 未收到个人访问令牌，请检查 API 地址和代理是否转发 Authorization 请求头")
+		}
 		return fault("bad-query", "PingCode 拒绝了查询，请检查项目和筛选 ID")
 	case http.StatusUnauthorized:
-		return fault("auth-failed", "PingCode 令牌无效或已过期，请重新登录")
+		return fault("auth-failed", "PingCode 个人访问令牌无效、已过期或已撤销，请重新登录")
 	case http.StatusForbidden:
 		return fault("forbidden", "请检查令牌的 pcp:read:pjm:workitem 作用域和项目查看权限")
 	case http.StatusNotFound:
@@ -94,12 +103,20 @@ func pingcodeFailure(response *http.Response) error {
 }
 
 func (client apiClient) get(ctx context.Context, path string, query url.Values, result any) error {
+	if !client.token.valid() {
+		return fault("not-configured", "请先登录 PingCode")
+	}
 	address := client.base + path
 	if len(query) > 0 {
 		address += "?" + query.Encode()
 	}
 	for attempt := 0; ; attempt++ {
-		response, err := client.request(ctx, address, "application/json", true)
+		request, err := newGET(ctx, address, "application/json")
+		if err != nil {
+			return err
+		}
+		request.Header.Set("Authorization", "Bearer "+string(client.token))
+		response, err := client.send(request)
 		if err != nil {
 			return err
 		}
@@ -113,11 +130,11 @@ func (client apiClient) get(ctx context.Context, path string, query url.Values, 
 			}
 			return nil
 		}
-		response.Body.Close()
 		seconds, valid := retryAfter(response.Header)
 		if response.StatusCode != http.StatusTooManyRequests || attempt > 0 || !valid || seconds > 5 {
-			return pingcodeFailure(response)
+			return apiFailure(response)
 		}
+		response.Body.Close()
 		timer := time.NewTimer(time.Duration(seconds) * time.Second)
 		select {
 		case <-ctx.Done():
