@@ -65,6 +65,10 @@ func normalizeSettings(values map[string]string) (map[string]string, error) {
 	return settings, nil
 }
 
+func pingCodeCloud(host string) bool {
+	return strings.HasSuffix(strings.ToLower(host), ".pingcode.com")
+}
+
 func normalizeAPIBase(value string) (string, error) {
 	base := strings.TrimSpace(value)
 	if base == "" {
@@ -80,7 +84,7 @@ func normalizeAPIBase(value string) (string, error) {
 	switch strings.TrimSuffix(address.Path, "/") {
 	case "":
 		address.Path = "/open/v2"
-		if strings.HasSuffix(strings.ToLower(address.Hostname()), ".pingcode.com") {
+		if pingCodeCloud(address.Hostname()) {
 			return defaultAPIBase, nil
 		}
 	case "/open", "/open/v2":
@@ -96,6 +100,16 @@ func normalizeAPIBase(value string) (string, error) {
 	}
 
 	return address.String(), nil
+}
+
+// Earlier versions allowed a team site with an API path in saved settings.
+// Route requests through the cloud API while preserving those settings on upgrade.
+func apiEndpoint(savedBase string) string {
+	address, err := url.Parse(savedBase)
+	if err == nil && pingCodeCloud(address.Hostname()) {
+		return defaultAPIBase
+	}
+	return savedBase
 }
 
 func (provider pingcodePlugin) Invoke(ctx context.Context, operation pluginv1.Operation, raw json.RawMessage, host plugin.Host) (json.RawMessage, error) {
@@ -121,7 +135,7 @@ func (provider pingcodePlugin) Invoke(ctx context.Context, operation pluginv1.Op
 	if operation == pluginv1.Operation_OPERATION_NORMALIZE_SETTINGS {
 		return json.Marshal(settings)
 	}
-	client := apiClient{base: settings["apiBase"], http: provider.http}
+	client := apiClient{base: apiEndpoint(settings["apiBase"]), http: provider.http}
 	if operation == pluginv1.Operation_OPERATION_LOGIN {
 		return client.login(ctx, host, settings["projectId"])
 	}

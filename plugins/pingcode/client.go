@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -127,7 +128,12 @@ func (client apiClient) get(ctx context.Context, path string, query url.Values, 
 			if err != nil {
 				return err
 			}
-			if bytes.Equal(bytes.TrimSpace(body), []byte("null")) || json.Unmarshal(body, result) != nil {
+			body = bytes.TrimSpace(body)
+			if bytes.Equal(body, []byte("null")) || json.Unmarshal(body, result) != nil {
+				mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+				if mediaType == "text/html" || bytes.HasPrefix(body, []byte("<")) {
+					return fault("request-failed", "PingCode API 返回了网页，请检查 REST API 地址或代理配置")
+				}
 				return fault("request-failed", "PingCode 返回了无法识别的数据")
 			}
 			return nil
