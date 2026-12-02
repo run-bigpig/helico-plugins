@@ -3,14 +3,17 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/run-bigpig/helico-plugins/sdk/plugin"
 	"github.com/run-bigpig/helico-plugins/sdk/source"
@@ -19,7 +22,7 @@ import (
 const (
 	inboxLimit              = 200
 	concurrentProjects      = 3
-	concurrentWorkItemPages = 10
+	concurrentWorkItemPages = 8
 )
 
 type named struct {
@@ -99,10 +102,34 @@ func (row workItem) summary() (source.Issue, error) {
 	return issue, nil
 }
 
+func (client apiClient) listInbox(ctx context.Context, settings map[string]string, request plugin.SourceRequest) (any, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		// Leave time to send the structured problem back before the host's RPC deadline.
+		reserve := min(time.Second, time.Until(deadline)/4)
+		if reserve > 0 {
+			listContext, cancel := context.WithDeadline(ctx, deadline.Add(-reserve))
+			defer cancel()
+			ctx = listContext
+		}
+	}
+	items, err := client.list(ctx, settings)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, fault("request-failed", "PingCode 工作项同步超时，请稍后重试")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if request.SupportsListProjects {
+		return client.inboxList(ctx, items, request.Credential.Payload["projectNames"]), nil
+	}
+	return items, nil
+}
+
 func (client apiClient) list(ctx context.Context, settings map[string]string) ([]source.Issue, error) {
 	results := make([][]source.Issue, len(client.projectIDs))
 	group, listContext := errgroup.WithContext(ctx)
 	group.SetLimit(concurrentProjects)
+	client.listRequests = semaphore.NewWeighted(concurrentWorkItemPages)
 	for index, projectID := range client.projectIDs {
 		group.Go(func() error {
 			items, err := client.listProject(listContext, projectID, settings)

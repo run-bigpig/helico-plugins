@@ -171,15 +171,7 @@ func (provider pingcodePlugin) Invoke(ctx context.Context, operation pluginv1.Op
 		}
 		result, err = client.callTool(ctx, call)
 	case pluginv1.Operation_OPERATION_LIST:
-		items, listErr := client.list(ctx, settings)
-		if listErr != nil {
-			return nil, listErr
-		}
-		if request.SupportsListProjects {
-			result = client.inboxList(ctx, items, request.Credential.Payload["projectNames"])
-		} else {
-			result = items
-		}
+		result, err = client.listInbox(ctx, settings, request)
 	case pluginv1.Operation_OPERATION_FETCH:
 		result, err = client.fetch(ctx, request.Key, request.Images == nil || *request.Images)
 	case pluginv1.Operation_OPERATION_COMMENTS:

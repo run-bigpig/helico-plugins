@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -25,10 +27,11 @@ const (
 )
 
 type apiClient struct {
-	base       string
-	projectIDs []string
-	token      personalAccessToken
-	http       *http.Client
+	base         string
+	projectIDs   []string
+	token        personalAccessToken
+	http         *http.Client
+	listRequests *semaphore.Weighted
 }
 
 func newGET(ctx context.Context, address, accept string) (*http.Request, error) {
@@ -109,6 +112,12 @@ func (client apiClient) get(ctx context.Context, path string, query url.Values, 
 	if !client.token.valid() {
 		return fault("not-configured", "请先登录 PingCode")
 	}
+	if client.listRequests != nil {
+		if err := client.listRequests.Acquire(ctx, 1); err != nil {
+			return err
+		}
+		defer client.listRequests.Release(1)
+	}
 	address := client.base + path
 	if len(query) > 0 {
 		address += "?" + query.Encode()
@@ -138,12 +147,13 @@ func (client apiClient) get(ctx context.Context, path string, query url.Values, 
 			}
 			return nil
 		}
-		seconds, valid := retryAfter(response.Header)
-		if response.StatusCode != http.StatusTooManyRequests || attempt > 0 || !valid || seconds > 5 {
+		delay, retry := getRetryDelay(response, client.listRequests != nil)
+		deadline, hasDeadline := ctx.Deadline()
+		if attempt > 0 || !retry || hasDeadline && time.Until(deadline) <= delay {
 			return apiFailure(response)
 		}
 		response.Body.Close()
-		timer := time.NewTimer(time.Duration(seconds) * time.Second)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -151,6 +161,21 @@ func (client apiClient) get(ctx context.Context, path string, query url.Values, 
 		case <-timer.C:
 		}
 	}
+}
+
+func getRetryDelay(response *http.Response, listing bool) (time.Duration, bool) {
+	switch response.StatusCode {
+	case http.StatusTooManyRequests:
+		seconds, valid := retryAfter(response.Header)
+		if valid && seconds <= 5 {
+			return time.Duration(seconds) * time.Second, true
+		}
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		if listing {
+			return 250 * time.Millisecond, true
+		}
+	}
+	return 0, false
 }
 
 type page[T any] struct {
