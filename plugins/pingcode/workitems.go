@@ -27,11 +27,14 @@ type named struct {
 }
 
 type person struct {
+	ID          string
 	Name        string
 	DisplayName string `json:"display_name"`
 }
 
-func (user person) label() string { return cmp.Or(user.DisplayName, user.Name) }
+func (user person) label() string {
+	return cmp.Or(strings.TrimSpace(user.DisplayName), strings.TrimSpace(user.Name))
+}
 
 type workItem struct {
 	ID               string
@@ -46,6 +49,7 @@ type workItem struct {
 	State            struct{ Name, Type string }
 	Priority         named
 	Assignee         person
+	Due              struct{ Date int64 }
 	UpdatedAt        int64 `json:"updated_at"`
 }
 
@@ -75,6 +79,11 @@ func (row workItem) summary() (source.Issue, error) {
 		Key: row.ID, Title: source.ClipText(row.Title, 200), URL: row.HTMLURL,
 		Status: source.ClipText(row.State.Name, 100), StatusCategory: stateCategory(row.State.Type),
 		Type: source.ClipText(row.Type.Name, 100), UpdatedAt: timestamp(row.UpdatedAt),
+		DueAt: timestamp(row.Due.Date),
+		Assignee: &source.Assignee{
+			ID:   source.ClipText(strings.TrimSpace(row.Assignee.ID), 160),
+			Name: source.ClipText(row.Assignee.label(), 100),
+		},
 	}
 	if row.Priority.Name != "" {
 		priority := source.ClipText(row.Priority.Name, 100)
@@ -105,7 +114,7 @@ func (client apiClient) list(ctx context.Context, settings map[string]string) ([
 	for _, items := range results {
 		result = append(result, items...)
 	}
-	return latestIssues(result), nil
+	return inboxIssues(result), nil
 }
 
 func (client apiClient) listProject(ctx context.Context, projectID string, settings map[string]string) ([]source.Issue, error) {
@@ -138,10 +147,10 @@ func (client apiClient) listProject(ctx context.Context, projectID string, setti
 	if err != nil {
 		return nil, err
 	}
-	return latestIssues(result), nil
+	return inboxIssues(result), nil
 }
 
-func latestIssues(result []source.Issue) []source.Issue {
+func inboxIssues(result []source.Issue) []source.Issue {
 	value := func(at *int64) int64 {
 		if at != nil {
 			return *at
@@ -149,6 +158,25 @@ func latestIssues(result []source.Issue) []source.Issue {
 		return 0
 	}
 	slices.SortFunc(result, func(first, second source.Issue) int {
+		firstDone, secondDone := first.StatusCategory == "done", second.StatusCategory == "done"
+		if firstDone != secondDone {
+			if firstDone {
+				return 1
+			}
+			return -1
+		}
+		if !firstDone {
+			firstDue, secondDue := value(first.DueAt), value(second.DueAt)
+			if firstDue == 0 {
+				firstDue = math.MaxInt64
+			}
+			if secondDue == 0 {
+				secondDue = math.MaxInt64
+			}
+			if order := cmp.Compare(firstDue, secondDue); order != 0 {
+				return order
+			}
+		}
 		return cmp.Or(cmp.Compare(value(second.UpdatedAt), value(first.UpdatedAt)), cmp.Compare(first.Key, second.Key))
 	})
 	return result[:min(inboxLimit, len(result))]
