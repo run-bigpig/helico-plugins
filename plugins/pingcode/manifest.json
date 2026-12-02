@@ -1,6 +1,6 @@
 {
   "id": "helico.pingcode",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "engines": {
     "helico": ">=0.22.0-0 <1.0.0"
   },

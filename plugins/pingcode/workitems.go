@@ -219,13 +219,14 @@ func (client apiClient) workItem(ctx context.Context, key string, descriptionIma
 type issueDetail struct {
 	source.Issue
 	Markdown       string              `json:"markdown"`
+	InlineMarkdown string              `json:"inlineMarkdown,omitempty"`
 	Images         []imageData         `json:"images"`
 	ImagesDeferred int                 `json:"imagesDeferred,omitempty"`
 	CommentState   plugin.CommentState `json:"commentState"`
 }
 
 func (client apiClient) fetch(ctx context.Context, key string, images bool) (issueDetail, error) {
-	row, err := client.workItem(ctx, key, true)
+	row, err := client.workItem(ctx, key, images)
 	if err != nil {
 		return issueDetail{}, err
 	}
@@ -257,6 +258,10 @@ func (client apiClient) fetch(ctx context.Context, key string, images bool) (iss
 	}
 	if err != nil {
 		fileLines = append(fileLines, "未能获取附件列表。")
+	}
+	if len(inlineFiles) > 0 {
+		detail.InlineMarkdown = snapshot(row, description, fileLines, state.Comments)
+		description = richMarkdown(row.Description)
 	}
 	detail.Markdown = snapshot(row, description, fileLines, state.Comments)
 	return detail, nil

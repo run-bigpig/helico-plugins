@@ -37,8 +37,9 @@ func (file attachment) isImage() bool {
 }
 
 type imageData struct {
-	Name   string `json:"name"`
-	Base64 []byte `json:"base64"`
+	Name      string `json:"name"`
+	Base64    []byte `json:"base64"`
+	Reference string `json:"reference,omitempty"`
 }
 
 func (client apiClient) descriptionImage(src, title, token string, size int64) (attachment, bool) {
@@ -188,6 +189,9 @@ func (client apiClient) snapshotAttachments(ctx context.Context, detail *issueDe
 					listed = true
 					label += "（图片未能下载）"
 				} else {
+					if file.inline {
+						image.Reference = file.ID
+					}
 					detail.Images = append(detail.Images, image)
 					left -= int64(len(image.Base64))
 				}

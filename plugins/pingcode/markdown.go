@@ -14,15 +14,24 @@ import (
 	"github.com/run-bigpig/helico-plugins/sdk/source"
 )
 
-var markdownConverter = newMarkdownConverter()
+var markdownConverter = newMarkdownConverter(false)
+var inlineMarkdownConverter = newMarkdownConverter(true)
 
-func newMarkdownConverter() *converter.Converter {
+func newMarkdownConverter(inline bool) *converter.Converter {
 	markdown := converter.NewConverter(converter.WithPlugins(base.NewBasePlugin(),
 		commonmark.NewCommonmarkPlugin(commonmark.WithHeadingStyle(commonmark.HeadingStyleATX))))
 	markdown.Register.PreRenderer(func(_ converter.Context, document *html.Node) {
+	nodes:
 		for node := range document.Descendants() {
 			switch node.DataAtom {
 			case atom.Img:
+				if inline {
+					for _, attribute := range node.Attr {
+						if attribute.Key == "src" && strings.HasPrefix(attribute.Val, "helico-source-image:") {
+							continue nodes
+						}
+					}
+				}
 				// The renderer only receives the label. Image URLs stay with the downloader.
 				label := source.ClipText(imageLabel(node), 120)
 				node.Type, node.Data, node.DataAtom, node.Attr = html.TextNode, "（"+label+"）", 0, nil
@@ -80,11 +89,13 @@ func (client apiClient) describe(row workItem) (string, []attachment) {
 		if !found && original != "" {
 			image, found = client.descriptionImage(original, imageLabel(node), row.PublicImageToken, size)
 		}
+		node.Attr = []html.Attribute{{Key: "alt", Val: source.ClipText(imageLabel(node), 120)}}
 		if found {
 			images = append(images, image)
+			node.Attr = append(node.Attr, html.Attribute{Key: "src", Val: "helico-source-image:" + image.ID})
 		}
 	}
-	markdown, err := markdownConverter.ConvertNode(document)
+	markdown, err := inlineMarkdownConverter.ConvertNode(document)
 	if err != nil {
 		return plainMarkdown(row.Description), images
 	}
