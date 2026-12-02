@@ -36,7 +36,7 @@ func parseTokenInput(input string) personalAccessToken {
 	return personalAccessToken(value)
 }
 
-func (client apiClient) login(ctx context.Context, host plugin.Host, previousProject string) (json.RawMessage, error) {
+func (client apiClient) login(ctx context.Context, host plugin.Host, previousProject string, supportsMultiSelect bool) (json.RawMessage, error) {
 	english := map[string]string{
 		"label": "PingCode personal access token",
 		"hint":  "Grant the pcp:read:pjm:project and pcp:read:pjm:workitem scopes in PingCode personal settings.",
@@ -81,19 +81,26 @@ func (client apiClient) login(ctx context.Context, host plugin.Host, previousPro
 			english["error"] = "PingCode rejected the project list request. Check the token and its project read scope."
 			continue
 		}
-		selected, err := chooseProjects(ctx, host, projects, previousProject)
+		selected, err := chooseProjects(ctx, host, projects, previousProject, supportsMultiSelect)
 		if err != nil {
 			return nil, err
 		}
 		credential := plugin.TokenCredential(string(client.token))
 		ids, names := make([]string, 0, len(selected)), make([]string, 0, len(selected))
+		projectNames := make(map[string]string, len(selected))
 		for _, project := range selected {
 			if err := client.verifyWorkItemAccess(ctx, project.ID); err != nil {
 				return nil, err
 			}
 			ids, names = append(ids, project.ID), append(names, project.Name)
+			projectNames[project.ID] = source.ClipText(project.Name, 200)
 		}
 		credential.Payload["projectIds"] = strings.Join(ids, ",")
+		encodedNames, err := json.Marshal(projectNames)
+		if err != nil {
+			return nil, err
+		}
+		credential.Payload["projectNames"] = string(encodedNames)
 		return json.Marshal(struct {
 			Credential plugin.SourceCredential `json:"credential"`
 			Account    string                  `json:"account"`

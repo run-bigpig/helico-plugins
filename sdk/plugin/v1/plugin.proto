@@ -26,6 +26,7 @@ message Identity {
   string version = 3;
   repeated string sources = 4;
   repeated string pages = 5;
+  repeated string tools = 6;
 }
 
 enum Operation {
@@ -39,6 +40,9 @@ enum Operation {
   OPERATION_COMMENTS = 7;
   OPERATION_IMAGE = 8;
   OPERATION_PAGE = 9;
+  OPERATION_TOOL_SCOPES = 10;
+  OPERATION_CALL_TOOL = 11;
+  OPERATION_TOOL_TARGET = 12;
 }
 
 message Invocation {

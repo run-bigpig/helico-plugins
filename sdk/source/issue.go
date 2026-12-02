@@ -16,6 +16,11 @@ type Assignee struct {
 	Name string `json:"name,omitempty"`
 }
 
+type Project struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
 // Issue describes a work item from a source plugin.
 type Issue struct {
 	Key               string          `json:"key"`
@@ -25,6 +30,7 @@ type Issue struct {
 	StatusCategory    string          `json:"statusCategory"`
 	Type              string          `json:"type"`
 	Priority          *string         `json:"priority"`
+	Project           *Project        `json:"project,omitempty"`
 	Assignee          *Assignee       `json:"assignee,omitempty"`
 	DueAt             *int64          `json:"dueAt,omitempty"`
 	UpdatedAt         *int64          `json:"updatedAt"`
@@ -42,6 +48,8 @@ func (issue Issue) Valid() bool {
 	return IssueKey.MatchString(issue.Key) && WebURL(issue.URL, 2000) && ClipText(issue.Title, 200) == issue.Title &&
 		ClipText(issue.Status, 100) == issue.Status && ClipText(issue.Type, 100) == issue.Type &&
 		(issue.Priority == nil || ClipText(*issue.Priority, 100) == *issue.Priority) &&
+		(issue.Project == nil || issue.Project.ID != "" && ClipText(issue.Project.ID, 160) == issue.Project.ID &&
+			ClipText(issue.Project.Name, 200) == issue.Project.Name) &&
 		(issue.Assignee == nil || ClipText(issue.Assignee.ID, 160) == issue.Assignee.ID && ClipText(issue.Assignee.Name, 100) == issue.Assignee.Name)
 }
 

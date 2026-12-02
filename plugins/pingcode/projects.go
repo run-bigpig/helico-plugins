@@ -9,8 +9,10 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/run-bigpig/helico-plugins/sdk/plugin"
+	"github.com/run-bigpig/helico-plugins/sdk/source"
 )
 
 type project struct{ ID, Name, Identifier string }
@@ -47,7 +49,93 @@ func (client apiClient) projects(ctx context.Context) ([]project, error) {
 	return projects, nil
 }
 
-func chooseProjects(ctx context.Context, host plugin.Host, projects []project, previous string) ([]project, error) {
+type inboxList struct {
+	Items    []source.Issue   `json:"items"`
+	Projects []source.Project `json:"projects"`
+}
+
+func (client apiClient) inboxList(ctx context.Context, items []source.Issue, savedNames string) inboxList {
+	names := map[string]string{}
+	if json.Unmarshal([]byte(savedNames), &names) != nil || names == nil {
+		names = map[string]string{}
+	}
+	for _, item := range items {
+		if project := item.Project; project != nil && project.Name != "" {
+			names[project.ID] = project.Name
+		}
+	}
+	if slices.ContainsFunc(client.projectIDs, func(id string) bool { return names[id] == "" }) {
+		// Credentials created by older plugins store only IDs. Resolve missing labels without
+		// making the work-item refresh depend on the project directory being available.
+		lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		projects, _ := client.projects(lookupCtx)
+		for _, project := range projects {
+			names[project.ID] = project.Name
+		}
+	}
+	result := inboxList{Items: items, Projects: make([]source.Project, 0, len(client.projectIDs))}
+	for _, id := range client.projectIDs {
+		result.Projects = append(result.Projects, source.Project{ID: id, Name: source.ClipText(names[id], 200)})
+	}
+	return result
+}
+
+func (project project) label() string {
+	if project.Identifier == "" {
+		return project.Name
+	}
+	return project.Name + " (" + project.Identifier + ")"
+}
+
+func chooseProjects(ctx context.Context, host plugin.Host, projects []project, previous string, supportsMultiSelect bool) ([]project, error) {
+	if !supportsMultiSelect {
+		return chooseProjectsOneAtATime(ctx, host, projects, previous)
+	}
+	options := make([]map[string]string, 0, len(projects))
+	defaults := []string{}
+	for _, project := range projects {
+		options = append(options, map[string]string{"value": project.ID, "label": project.label()})
+		if project.ID == previous {
+			defaults = append(defaults, project.ID)
+		}
+	}
+	form, err := json.Marshal(map[string]any{
+		"kind": "multi-select", "label": "选择要同步的 PingCode 项目", "options": options,
+		"defaultValues": defaults,
+		"translations":  map[string]any{"en": map[string]string{"label": "Choose PingCode projects to sync"}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	reply, err := host.Prompt(ctx, form)
+	if err != nil {
+		return nil, err
+	}
+	var answer []string
+	if json.Unmarshal(reply, &answer) != nil {
+		return nil, fault("invalid-settings", "请选择项目列表中的 PingCode 项目")
+	}
+	if answer == nil {
+		return nil, fault("login-cancelled", "已取消 PingCode 登录")
+	}
+	selected := make(map[string]bool, len(answer))
+	for _, id := range answer {
+		selected[id] = true
+	}
+	result := make([]project, 0, len(answer))
+	for _, project := range projects {
+		if selected[project.ID] {
+			result = append(result, project)
+		}
+	}
+	if len(result) == 0 || len(result) != len(answer) {
+		return nil, fault("invalid-settings", "请选择项目列表中的 PingCode 项目")
+	}
+	return result, nil
+}
+
+func chooseProjectsOneAtATime(ctx context.Context, host plugin.Host, projects []project, previous string) ([]project, error) {
 	const done = "_done"
 	selected := map[string]bool{}
 	byID := make(map[string]project, len(projects))
@@ -66,10 +154,7 @@ func chooseProjects(ctx context.Context, host plugin.Host, projects []project, p
 			})
 		}
 		for _, project := range projects {
-			label := project.Name
-			if project.Identifier != "" {
-				label += " (" + project.Identifier + ")"
-			}
+			label := project.label()
 			if selected[project.ID] {
 				label = "✓ " + label
 			}

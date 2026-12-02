@@ -46,7 +46,7 @@ type workItem struct {
 	PublicImageToken string `json:"public_image_token"`
 	Project          named
 	Type             named
-	State            struct{ Name, Type string }
+	State            struct{ ID, Name, Type string }
 	Priority         named
 	Assignee         person
 	Due              struct{ Date int64 }
@@ -88,6 +88,9 @@ func (row workItem) summary() (source.Issue, error) {
 	if row.Priority.Name != "" {
 		priority := source.ClipText(row.Priority.Name, 100)
 		issue.Priority = &priority
+	}
+	if row.Project.ID != "" {
+		issue.Project = &source.Project{ID: row.Project.ID, Name: source.ClipText(strings.TrimSpace(row.Project.Name), 200)}
 	}
 	address, err := url.Parse(row.HTMLURL)
 	if !itemKey.MatchString(row.ID) || !issue.Valid() || err != nil || !webAddress(address) {

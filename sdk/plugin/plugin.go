@@ -31,6 +31,7 @@ type Identity struct {
 	Version string
 	Sources []string
 	Pages   []string
+	Tools   []string
 }
 
 type Problem struct {
@@ -96,7 +97,7 @@ func (s *extensionServer) Handshake(_ context.Context, request *pluginv1.Handsha
 	if request.GetProtocolVersion() != Version {
 		return nil, status.Error(codes.FailedPrecondition, "unsupported helico native plugin protocol")
 	}
-	return &pluginv1.Identity{ProtocolVersion: Version, Id: s.identity.ID, Version: s.identity.Version, Sources: s.identity.Sources, Pages: s.identity.Pages}, nil
+	return &pluginv1.Identity{ProtocolVersion: Version, Id: s.identity.ID, Version: s.identity.Version, Sources: s.identity.Sources, Pages: s.identity.Pages, Tools: s.identity.Tools}, nil
 }
 
 func (s *extensionServer) Invoke(ctx context.Context, request *pluginv1.Invocation) (*pluginv1.Result, error) {

@@ -1,6 +1,6 @@
 {
   "id": "helico.pingcode",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "engines": {
     "helico": ">=0.22.0-0 <1.0.0"
   },
@@ -27,6 +27,68 @@
             }
           }
         ]
+      }
+    ],
+    "tools": [
+      {
+        "source": "pingcode",
+        "name": "add_comment",
+        "description": "给当前 PingCode 工作项发表一条评论",
+        "access": "write",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "body": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000
+            }
+          },
+          "required": [
+            "body"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "source": "pingcode",
+        "name": "set_state",
+        "description": "修改当前 PingCode 工作项的状态，可填状态名称或候选标识",
+        "access": "write",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "source": "pingcode",
+        "name": "set_assignee",
+        "description": "修改当前 PingCode 工作项的负责人，可填姓名、账号或候选标识",
+        "access": "write",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "assignee": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            }
+          },
+          "required": [
+            "assignee"
+          ],
+          "additionalProperties": false
+        }
       }
     ]
   },

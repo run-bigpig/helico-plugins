@@ -137,7 +137,7 @@ func (provider pingcodePlugin) Invoke(ctx context.Context, operation pluginv1.Op
 	}
 	client := apiClient{base: apiEndpoint(settings["apiBase"]), http: provider.http}
 	if operation == pluginv1.Operation_OPERATION_LOGIN {
-		return client.login(ctx, host, settings["projectId"])
+		return client.login(ctx, host, settings["projectId"], request.SupportsMultiSelect)
 	}
 	client.token = personalAccessToken(request.Credential.Payload["token"])
 	if request.Credential.Kind != "token" || !client.token.valid() {
@@ -158,8 +158,28 @@ func (provider pingcodePlugin) Invoke(ctx context.Context, operation pluginv1.Op
 	}
 	var result any
 	switch operation {
+	case pluginv1.Operation_OPERATION_TOOL_SCOPES:
+		result, err = client.toolScopes(ctx)
+	case pluginv1.Operation_OPERATION_TOOL_TARGET:
+		var item workItem
+		item, err = client.workItem(ctx, request.Key, false)
+		result = plugin.ToolTarget{ScopeID: item.Project.ID, URL: item.HTMLURL}
+	case pluginv1.Operation_OPERATION_CALL_TOOL:
+		var call plugin.ToolRequest
+		if json.Unmarshal(raw, &call) != nil {
+			return nil, fault("invalid-arguments", "无效的 PingCode 工具请求")
+		}
+		result, err = client.callTool(ctx, call)
 	case pluginv1.Operation_OPERATION_LIST:
-		result, err = client.list(ctx, settings)
+		items, listErr := client.list(ctx, settings)
+		if listErr != nil {
+			return nil, listErr
+		}
+		if request.SupportsListProjects {
+			result = client.inboxList(ctx, items, request.Credential.Payload["projectNames"])
+		} else {
+			result = items
+		}
 	case pluginv1.Operation_OPERATION_FETCH:
 		result, err = client.fetch(ctx, request.Key, request.Images == nil || *request.Images)
 	case pluginv1.Operation_OPERATION_COMMENTS:
@@ -184,5 +204,6 @@ func main() {
 		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	plugin.Serve(plugin.Identity{ID: manifest.ID, Version: manifest.Version, Sources: []string{sourceID}}, pingcodePlugin{http: client})
+	plugin.Serve(plugin.Identity{ID: manifest.ID, Version: manifest.Version, Sources: []string{sourceID},
+		Tools: []string{"pingcode_add_comment", "pingcode_set_state", "pingcode_set_assignee"}}, pingcodePlugin{http: client})
 }

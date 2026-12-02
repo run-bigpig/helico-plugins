@@ -18,4 +18,9 @@ type SourceRequest struct {
 	Images       *bool             `json:"images"`
 	Checkpoint   CommentCheckpoint `json:"checkpoint"`
 	Continuation string            `json:"continuation"`
+
+	// Only login requests can opt in to the multi-select prompt and its array reply.
+	SupportsMultiSelect bool `json:"supportsMultiSelect,omitempty"`
+	// List requests can opt in to an object with items and the configured projects.
+	SupportsListProjects bool `json:"supportsListProjects,omitempty"`
 }

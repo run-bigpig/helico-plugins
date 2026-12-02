@@ -26,7 +26,7 @@ func (c *Client) Handshake(ctx context.Context, features []string) (Identity, er
 	if response.GetProtocolVersion() != Version {
 		return Identity{}, errors.New("native plugin reported an incompatible protocol")
 	}
-	return Identity{ID: response.GetId(), Version: response.GetVersion(), Sources: response.GetSources(), Pages: response.GetPages()}, nil
+	return Identity{ID: response.GetId(), Version: response.GetVersion(), Sources: response.GetSources(), Pages: response.GetPages(), Tools: response.GetTools()}, nil
 }
 
 func (c *Client) Invoke(ctx context.Context, op pluginv1.Operation, params json.RawMessage, host Host) (json.RawMessage, error) {
