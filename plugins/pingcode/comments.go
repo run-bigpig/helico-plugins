@@ -129,7 +129,7 @@ func appendCommentText(comment *plugin.Comment, extra string) {
 }
 
 func (client apiClient) commentChanges(ctx context.Context, key string, checkpoint plugin.CommentCheckpoint, continuation string) (plugin.CommentPage, error) {
-	item, err := client.workItem(ctx, key)
+	item, err := client.workItem(ctx, key, false)
 	if err != nil {
 		return plugin.CommentPage{}, err
 	}

@@ -16,6 +16,8 @@ const (
 	maxImages          = 20
 	maxAttachmentBytes = 10 * 1024 * 1024
 	imageBudget        = 50 * 1024 * 1024
+	cloudImageHost     = "atlas.pingcode.com"
+	publicImagePath    = "/files/public/"
 )
 
 type attachment struct {
@@ -23,6 +25,7 @@ type attachment struct {
 	Size            int64
 	FileType        string `json:"file_type"`
 	DownloadURL     string `json:"download_url"`
+	inline          bool
 }
 
 func (file attachment) label() string {
@@ -36,6 +39,31 @@ func (file attachment) isImage() bool {
 type imageData struct {
 	Name   string `json:"name"`
 	Base64 []byte `json:"base64"`
+}
+
+func (client apiClient) descriptionImage(src, title, token string, size int64) (attachment, bool) {
+	base, err := url.Parse(client.base)
+	if err != nil {
+		return attachment{}, false
+	}
+	origin := &url.URL{Scheme: base.Scheme, Host: base.Host}
+	address, err := origin.Parse(strings.TrimSpace(src))
+	if err != nil || !webAddress(address) || address.Scheme != base.Scheme || address.RawPath != "" {
+		return attachment{}, false
+	}
+	cloud := client.base == defaultAPIBase && strings.EqualFold(address.Host, cloudImageHost)
+	if !cloud && !strings.EqualFold(address.Host, base.Host) {
+		return attachment{}, false
+	}
+	id, found := strings.CutPrefix(strings.TrimSuffix(address.Path, "/origin-url"), publicImagePath)
+	if !found || !itemKey.MatchString(id) {
+		return attachment{}, false
+	}
+	imageURL := url.URL{Scheme: address.Scheme, Host: address.Host, Path: publicImagePath + id}
+	if token != "" {
+		imageURL.RawQuery = url.Values{"token": {token}}.Encode()
+	}
+	return attachment{ID: id, Title: title, Type: "file", FileType: "image", Size: size, DownloadURL: imageURL.String(), inline: true}, true
 }
 
 func (client apiClient) attachments(ctx context.Context, itemID, commentID string) ([]attachment, error) {
@@ -59,7 +87,7 @@ func (client apiClient) commentImage(ctx context.Context, key, ref string) (imag
 	if !ok || !itemKey.MatchString(commentID) || !itemKey.MatchString(attachmentID) {
 		return imageData{}, fault("not-found", "无效的 PingCode 评论附件 ID")
 	}
-	item, err := client.workItem(ctx, key)
+	item, err := client.workItem(ctx, key, false)
 	if err != nil {
 		return imageData{}, err
 	}
@@ -115,6 +143,11 @@ func (client apiClient) downloadImage(ctx context.Context, file attachment, limi
 			if err != nil {
 				return imageData{}, fault("request-failed", "PingCode 图片重定向地址无效")
 			}
+			if file.inline && !strings.EqualFold(next.Host, address.Host) {
+				if token := address.Query().Get("token"); token != "" && next.Query().Get("token") == token {
+					return imageData{}, fault("request-failed", "PingCode 正文图片重定向地址无效")
+				}
+			}
 			address = next
 		default:
 			response.Body.Close()
@@ -137,9 +170,11 @@ func (client apiClient) snapshotAttachments(ctx context.Context, detail *issueDe
 		}
 		seen[file.ID] = true
 		label := "- " + plainMarkdown(file.label())
+		listed := !file.inline
 		if file.isImage() {
 			switch {
 			case attempts >= maxImages || left <= 0 || file.Size > min(left, maxAttachmentBytes):
+				listed = true
 				label += "（超出图片大小或数量限制）"
 			case !images:
 				attempts++
@@ -150,6 +185,7 @@ func (client apiClient) snapshotAttachments(ctx context.Context, detail *issueDe
 				attempts++
 				image, err := client.downloadImage(imageContext, file, min(left, maxAttachmentBytes))
 				if err != nil {
+					listed = true
 					label += "（图片未能下载）"
 				} else {
 					detail.Images = append(detail.Images, image)
@@ -157,7 +193,9 @@ func (client apiClient) snapshotAttachments(ctx context.Context, detail *issueDe
 				}
 			}
 		}
-		lines = append(lines, label)
+		if listed {
+			lines = append(lines, label)
+		}
 	}
 	return lines
 }

@@ -34,18 +34,19 @@ type person struct {
 func (user person) label() string { return cmp.Or(user.DisplayName, user.Name) }
 
 type workItem struct {
-	ID              string
-	ShortID         string `json:"short_id"`
-	WholeIdentifier string `json:"whole_identifier"`
-	HTMLURL         string `json:"html_url"`
-	Title           string
-	Description     string
-	Project         named
-	Type            named
-	State           struct{ Name, Type string }
-	Priority        named
-	Assignee        person
-	UpdatedAt       int64 `json:"updated_at"`
+	ID               string
+	ShortID          string `json:"short_id"`
+	WholeIdentifier  string `json:"whole_identifier"`
+	HTMLURL          string `json:"html_url"`
+	Title            string
+	Description      string
+	PublicImageToken string `json:"public_image_token"`
+	Project          named
+	Type             named
+	State            struct{ Name, Type string }
+	Priority         named
+	Assignee         person
+	UpdatedAt        int64 `json:"updated_at"`
 }
 
 func timestamp(seconds int64) *int64 {
@@ -194,12 +195,16 @@ func (client apiClient) readWorkItemPages(ctx context.Context, query url.Values,
 	return nil
 }
 
-func (client apiClient) workItem(ctx context.Context, key string) (workItem, error) {
+func (client apiClient) workItem(ctx context.Context, key string, descriptionImages bool) (workItem, error) {
 	var row workItem
 	if !itemKey.MatchString(key) {
 		return row, fault("invalid-key", "请输入有效的 PingCode 工作项编号或 ID")
 	}
-	if err := client.get(ctx, workitemsPath+"/"+url.PathEscape(key), nil, &row); err != nil {
+	var query url.Values
+	if descriptionImages {
+		query = url.Values{"include_public_image_token": {"description"}}
+	}
+	if err := client.get(ctx, workitemsPath+"/"+url.PathEscape(key), query, &row); err != nil {
 		return row, err
 	}
 	if !slices.Contains(client.projectIDs, row.Project.ID) {
@@ -220,7 +225,7 @@ type issueDetail struct {
 }
 
 func (client apiClient) fetch(ctx context.Context, key string, images bool) (issueDetail, error) {
-	row, err := client.workItem(ctx, key)
+	row, err := client.workItem(ctx, key, true)
 	if err != nil {
 		return issueDetail{}, err
 	}
@@ -245,18 +250,19 @@ func (client apiClient) fetch(ctx context.Context, key string, images bool) (iss
 		// A failed attachment list still leaves the work item and its comments usable.
 	}
 	detail := issueDetail{Issue: summary, Images: []imageData{}, CommentState: state}
-	fileLines := client.snapshotAttachments(ctx, &detail, files, images)
+	description, inlineFiles := client.describe(row)
+	fileLines := client.snapshotAttachments(ctx, &detail, append(inlineFiles, files...), images)
 	if ctx.Err() != nil {
 		return issueDetail{}, ctx.Err()
 	}
 	if err != nil {
 		fileLines = append(fileLines, "未能获取附件列表。")
 	}
-	detail.Markdown = snapshot(row, fileLines, state.Comments)
+	detail.Markdown = snapshot(row, description, fileLines, state.Comments)
 	return detail, nil
 }
 
-func snapshot(row workItem, files []string, comments []plugin.Comment) string {
+func snapshot(row workItem, description string, files []string, comments []plugin.Comment) string {
 	var sections []string
 	if row.WholeIdentifier != "" {
 		sections = append(sections, "**工作项编号** "+plainMarkdown(row.WholeIdentifier))
@@ -264,7 +270,7 @@ func snapshot(row workItem, files []string, comments []plugin.Comment) string {
 	if assignee := row.Assignee.label(); assignee != "" {
 		sections = append(sections, "**负责人** "+plainMarkdown(assignee))
 	}
-	if description := richMarkdown(row.Description); description != "" {
+	if description != "" {
 		sections = append(sections, description)
 	}
 	if len(files) > 0 {

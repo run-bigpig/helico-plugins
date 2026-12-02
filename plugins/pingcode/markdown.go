@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
@@ -22,13 +23,8 @@ func newMarkdownConverter() *converter.Converter {
 		for node := range document.Descendants() {
 			switch node.DataAtom {
 			case atom.Img:
-				// Inline image URLs may contain access tokens; images are loaded via attachment metadata.
-				label := "图片"
-				for _, attribute := range node.Attr {
-					if attribute.Key == "alt" && attribute.Val != "" {
-						label = source.ClipText(attribute.Val, 120)
-					}
-				}
+				// The renderer only receives the label. Image URLs stay with the downloader.
+				label := source.ClipText(imageLabel(node), 120)
 				node.Type, node.Data, node.DataAtom, node.Attr = html.TextNode, "（"+label+"）", 0, nil
 			case atom.A:
 				for _, attribute := range node.Attr {
@@ -43,6 +39,56 @@ func newMarkdownConverter() *converter.Converter {
 		}
 	}, converter.PriorityEarly)
 	return markdown
+}
+
+func imageLabel(node *html.Node) string {
+	for _, attribute := range node.Attr {
+		if attribute.Key == "alt" {
+			if label := strings.TrimSpace(attribute.Val); label != "" {
+				return label
+			}
+		}
+	}
+	return "图片"
+}
+
+func (client apiClient) describe(row workItem) (string, []attachment) {
+	document, err := html.Parse(strings.NewReader(row.Description))
+	if err != nil {
+		return plainMarkdown(row.Description), nil
+	}
+	var images []attachment
+	for node := range document.Descendants() {
+		if node.Type != html.ElementNode || node.DataAtom != atom.Img {
+			continue
+		}
+		var src, original string
+		var size int64
+		for _, attribute := range node.Attr {
+			switch attribute.Key {
+			case "src":
+				src = attribute.Val
+			case "originurl":
+				original = attribute.Val
+			case "size":
+				if bytes, err := strconv.ParseInt(attribute.Val, 10, 64); err == nil {
+					size = max(bytes, 0)
+				}
+			}
+		}
+		image, found := client.descriptionImage(src, imageLabel(node), row.PublicImageToken, size)
+		if !found && original != "" {
+			image, found = client.descriptionImage(original, imageLabel(node), row.PublicImageToken, size)
+		}
+		if found {
+			images = append(images, image)
+		}
+	}
+	markdown, err := markdownConverter.ConvertNode(document)
+	if err != nil {
+		return plainMarkdown(row.Description), images
+	}
+	return string(markdown), images
 }
 
 func richMarkdown(source string) string {
