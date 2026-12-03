@@ -156,28 +156,41 @@ func (client apiClient) listProject(ctx context.Context, projectID string, setti
 			query.Set(filter.param, value)
 		}
 	}
+	pages, err := client.readWorkItemPages(ctx, projectID, query)
+	if err != nil {
+		return nil, err
+	}
 	result := []source.Issue{}
 	seen := map[string]bool{}
-	err := client.readWorkItemPages(ctx, query, func(rows []workItem) error {
-		for _, row := range rows {
-			if row.Project.ID != projectID {
-				return fault("request-failed", "PingCode 返回的工作项不属于已配置的项目")
-			}
-			issue, err := row.summary()
-			if err != nil {
-				return err
-			}
+	for _, items := range pages {
+		for _, issue := range items {
 			if !seen[issue.Key] {
 				result = append(result, issue)
 				seen[issue.Key] = true
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 	return inboxIssues(result), nil
+}
+
+func openWorkItemSummaries(rows []workItem, projectID string) ([]source.Issue, error) {
+	result := make([]source.Issue, 0, len(rows))
+	for _, row := range rows {
+		if row.Project.ID != projectID {
+			return nil, fault("request-failed", "PingCode 返回的工作项不属于已配置的项目")
+		}
+		switch stateCategory(row.State.Type) {
+		case "todo", "doing":
+		default:
+			continue
+		}
+		issue, err := row.summary()
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, issue)
+	}
+	return result, nil
 }
 
 func inboxIssues(result []source.Issue) []source.Issue {
@@ -188,69 +201,59 @@ func inboxIssues(result []source.Issue) []source.Issue {
 		return 0
 	}
 	slices.SortFunc(result, func(first, second source.Issue) int {
-		firstDone, secondDone := first.StatusCategory == "done", second.StatusCategory == "done"
-		if firstDone != secondDone {
-			if firstDone {
-				return 1
-			}
-			return -1
+		firstDue, secondDue := value(first.DueAt), value(second.DueAt)
+		if firstDue == 0 {
+			firstDue = math.MaxInt64
 		}
-		if !firstDone {
-			firstDue, secondDue := value(first.DueAt), value(second.DueAt)
-			if firstDue == 0 {
-				firstDue = math.MaxInt64
-			}
-			if secondDue == 0 {
-				secondDue = math.MaxInt64
-			}
-			if order := cmp.Compare(firstDue, secondDue); order != 0 {
-				return order
-			}
+		if secondDue == 0 {
+			secondDue = math.MaxInt64
+		}
+		if order := cmp.Compare(firstDue, secondDue); order != 0 {
+			return order
 		}
 		return cmp.Or(cmp.Compare(value(second.UpdatedAt), value(first.UpdatedAt)), cmp.Compare(first.Key, second.Key))
 	})
 	return result[:min(inboxLimit, len(result))]
 }
 
-func (client apiClient) readWorkItemPages(ctx context.Context, query url.Values, collect func([]workItem) error) error {
+func (client apiClient) readWorkItemPages(ctx context.Context, projectID string, query url.Values) ([][]source.Issue, error) {
 	first, err := readPage[workItem](ctx, client, workitemsPath, query, 0, pageSize)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := collect(first.Values); err != nil || first.last() {
-		return err
-	}
-	pageCount := (*first.Total-1)/first.Size + 1
+	pageCount := max(1, (*first.Total-1)/first.Size+1)
 	if pageCount > maxPages {
-		return fault("response-too-large", "PingCode 返回的工作项过多，请缩小同步范围")
+		return nil, fault("response-too-large", "PingCode 返回的工作项过多，请缩小同步范围")
 	}
-	for start := 1; start < pageCount; start += concurrentWorkItemPages {
-		end := min(start+concurrentWorkItemPages, pageCount)
-		rows := make([][]workItem, end-start)
-		group, pageContext := errgroup.WithContext(ctx)
-		for index := start; index < end; index++ {
-			group.Go(func() error {
-				reply, err := readPage[workItem](pageContext, client, workitemsPath, maps.Clone(query), index, first.Size)
-				if err != nil {
-					return err
-				}
-				if reply.Size != first.Size {
-					return fault("request-failed", "PingCode 返回的分页大小在查询过程中发生了变化")
-				}
-				rows[index-start] = reply.Values
-				return nil
-			})
-		}
-		if err := group.Wait(); err != nil {
-			return err
-		}
-		for _, items := range rows {
-			if err := collect(items); err != nil {
+	pages := make([][]source.Issue, pageCount)
+	pages[0], err = openWorkItemSummaries(first.Values, projectID)
+	if err != nil || pageCount == 1 {
+		return pages, err
+	}
+
+	// Each completed page frees a slot for the next one. Keep results in page order for deduplication.
+	group, pageContext := errgroup.WithContext(ctx)
+	group.SetLimit(concurrentWorkItemPages)
+	for index := 1; index < pageCount && pageContext.Err() == nil; index++ {
+		group.Go(func() error {
+			reply, err := readPage[workItem](pageContext, client, workitemsPath, maps.Clone(query), index, first.Size)
+			if err != nil {
 				return err
 			}
-		}
+			if reply.Size != first.Size {
+				return fault("request-failed", "PingCode 返回的分页大小在查询过程中发生了变化")
+			}
+			pages[index], err = openWorkItemSummaries(reply.Values, projectID)
+			return err
+		})
 	}
-	return nil
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return pages, nil
 }
 
 func (client apiClient) workItem(ctx context.Context, key string, descriptionImages bool) (workItem, error) {
