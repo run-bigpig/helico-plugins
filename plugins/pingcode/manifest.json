@@ -1,6 +1,6 @@
 {
   "id": "helico.pingcode",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "engines": {
     "helico": ">=0.22.0-0 <1.0.0"
   },
@@ -10,6 +10,11 @@
         "id": "pingcode",
         "name": "PingCode",
         "commentSync": 1,
+        "inboxFilters": {
+          "project": true,
+          "status": ["todo", "doing"],
+          "priority": true
+        },
         "settings": [
           {
             "key": "apiBase",
