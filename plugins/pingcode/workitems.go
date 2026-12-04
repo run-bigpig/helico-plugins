@@ -112,7 +112,7 @@ func (client apiClient) listInbox(ctx context.Context, settings map[string]strin
 			ctx = listContext
 		}
 	}
-	items, err := client.list(ctx, settings)
+	items, err := client.list(ctx, settings, request.Credential.Payload["userId"])
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, fault("request-failed", "PingCode 工作项同步超时，请稍后重试")
 	}
@@ -125,14 +125,26 @@ func (client apiClient) listInbox(ctx context.Context, settings map[string]strin
 	return items, nil
 }
 
-func (client apiClient) list(ctx context.Context, settings map[string]string) ([]source.Issue, error) {
+func (client apiClient) list(ctx context.Context, settings map[string]string, userID string) ([]source.Issue, error) {
+	client.listRequests = semaphore.NewWeighted(concurrentWorkItemPages)
+	// Legacy explicit filters apply only to their configured project.
+	needsUserID := settings["assigneeId"] == "" || slices.ContainsFunc(client.projectIDs, func(id string) bool {
+		return id != settings["projectId"]
+	})
+	if needsUserID && !itemKey.MatchString(userID) {
+		var err error
+		userID, err = client.currentUserID(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	results := make([][]source.Issue, len(client.projectIDs))
 	group, listContext := errgroup.WithContext(ctx)
 	group.SetLimit(concurrentProjects)
-	client.listRequests = semaphore.NewWeighted(concurrentWorkItemPages)
 	for index, projectID := range client.projectIDs {
 		group.Go(func() error {
-			items, err := client.listProject(listContext, projectID, settings)
+			items, err := client.listProject(listContext, projectID, userID, settings)
 			results[index] = items
 			return err
 		})
@@ -147,8 +159,8 @@ func (client apiClient) list(ctx context.Context, settings map[string]string) ([
 	return inboxIssues(result), nil
 }
 
-func (client apiClient) listProject(ctx context.Context, projectID string, settings map[string]string) ([]source.Issue, error) {
-	query := url.Values{"project_id": {projectID}}
+func (client apiClient) listProject(ctx context.Context, projectID, userID string, settings map[string]string) ([]source.Issue, error) {
+	query := url.Values{"project_id": {projectID}, "assignee_id": {userID}}
 	for _, filter := range []struct{ param, setting string }{
 		{"assignee_id", "assigneeId"}, {"type_id", "typeId"}, {"state_id", "stateId"},
 	} {
@@ -173,11 +185,14 @@ func (client apiClient) listProject(ctx context.Context, projectID string, setti
 	return inboxIssues(result), nil
 }
 
-func openWorkItemSummaries(rows []workItem, projectID string) ([]source.Issue, error) {
+func openWorkItemSummaries(rows []workItem, projectID, assigneeID string) ([]source.Issue, error) {
 	result := make([]source.Issue, 0, len(rows))
 	for _, row := range rows {
 		if row.Project.ID != projectID {
 			return nil, fault("request-failed", "PingCode 返回的工作项不属于已配置的项目")
+		}
+		if row.Assignee.ID != assigneeID {
+			continue
 		}
 		switch stateCategory(row.State.Type) {
 		case "todo", "doing":
@@ -226,7 +241,7 @@ func (client apiClient) readWorkItemPages(ctx context.Context, projectID string,
 		return nil, fault("response-too-large", "PingCode 返回的工作项过多，请缩小同步范围")
 	}
 	pages := make([][]source.Issue, pageCount)
-	pages[0], err = openWorkItemSummaries(first.Values, projectID)
+	pages[0], err = openWorkItemSummaries(first.Values, projectID, query.Get("assignee_id"))
 	if err != nil || pageCount == 1 {
 		return pages, err
 	}
@@ -243,7 +258,7 @@ func (client apiClient) readWorkItemPages(ctx context.Context, projectID string,
 			if reply.Size != first.Size {
 				return fault("request-failed", "PingCode 返回的分页大小在查询过程中发生了变化")
 			}
-			pages[index], err = openWorkItemSummaries(reply.Values, projectID)
+			pages[index], err = openWorkItemSummaries(reply.Values, projectID, query.Get("assignee_id"))
 			return err
 		})
 	}
