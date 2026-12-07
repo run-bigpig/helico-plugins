@@ -1,8 +1,8 @@
 {
   "id": "helico.pingcode",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "engines": {
-    "helico": ">=0.22.0-0 <2.0.0"
+    "helico": ">=1.0.0-0"
   },
   "contributes": {
     "sources": [
