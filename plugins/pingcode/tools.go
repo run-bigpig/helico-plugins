@@ -106,8 +106,7 @@ func selectToolChoice(input, label string, options []toolChoice) (toolChoice, er
 
 func (client apiClient) setState(ctx context.Context, item workItem, requested string) (plugin.ToolResult, error) {
 	var options []toolChoice
-	query := url.Values{"project_id": {item.Project.ID}, "workitem_type_id": {item.Type.ID}}
-	err := eachPage(ctx, client, "/pjm/workitem/workitem_states", query, func(rows []named) error {
+	err := client.eachWorkItemState(ctx, item.Project.ID, item.Type.ID, func(rows []workItemState) error {
 		for _, row := range rows {
 			if itemKey.MatchString(row.ID) && strings.TrimSpace(row.Name) != "" {
 				options = append(options, toolChoice{ID: row.ID, Name: source.ClipText(row.Name, 100)})

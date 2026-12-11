@@ -3,10 +3,11 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ const (
 	inboxLimit              = 200
 	concurrentProjects      = 3
 	concurrentWorkItemPages = 8
+	workItemSearchPath      = workitemsPath + "/search"
 )
 
 type named struct {
@@ -49,7 +51,7 @@ type workItem struct {
 	PublicImageToken string `json:"public_image_token"`
 	Project          named
 	Type             named
-	State            struct{ ID, Name, Type string }
+	State            workItemState
 	Priority         named
 	Assignee         person
 	Due              struct{ Date int64 }
@@ -139,12 +141,26 @@ func (client apiClient) list(ctx context.Context, settings map[string]string, us
 		}
 	}
 
-	results := make([][]source.Issue, len(client.projectIDs))
+	defaultSearch := inboxSearch{assigneeID: userID}
+	legacySearch := inboxSearch{
+		assigneeID: cmp.Or(settings["assigneeId"], userID),
+		typeID:     settings["typeId"], stateID: settings["stateId"],
+	}
+	for _, projectID := range client.projectIDs {
+		if projectID == settings["projectId"] && (legacySearch.assigneeID != userID || legacySearch.typeID != "" || legacySearch.stateID != "") {
+			legacySearch.projectIDs = append(legacySearch.projectIDs, projectID)
+		} else {
+			defaultSearch.projectIDs = append(defaultSearch.projectIDs, projectID)
+		}
+	}
+	var results [2][]source.Issue
 	group, listContext := errgroup.WithContext(ctx)
-	group.SetLimit(concurrentProjects)
-	for index, projectID := range client.projectIDs {
+	for index, search := range []inboxSearch{defaultSearch, legacySearch} {
+		if len(search.projectIDs) == 0 {
+			continue
+		}
 		group.Go(func() error {
-			items, err := client.listProject(listContext, projectID, userID, settings)
+			items, err := client.searchInbox(listContext, search)
 			results[index] = items
 			return err
 		})
@@ -153,28 +169,8 @@ func (client apiClient) list(ctx context.Context, settings map[string]string, us
 		return nil, err
 	}
 	result := []source.Issue{}
-	for _, items := range results {
-		result = append(result, items...)
-	}
-	return inboxIssues(result), nil
-}
-
-func (client apiClient) listProject(ctx context.Context, projectID, userID string, settings map[string]string) ([]source.Issue, error) {
-	query := url.Values{"project_id": {projectID}, "assignee_id": {userID}}
-	for _, filter := range []struct{ param, setting string }{
-		{"assignee_id", "assigneeId"}, {"type_id", "typeId"}, {"state_id", "stateId"},
-	} {
-		if value := settings[filter.setting]; projectID == settings["projectId"] && value != "" {
-			query.Set(filter.param, value)
-		}
-	}
-	pages, err := client.readWorkItemPages(ctx, projectID, query)
-	if err != nil {
-		return nil, err
-	}
-	result := []source.Issue{}
 	seen := map[string]bool{}
-	for _, items := range pages {
+	for _, items := range results {
 		for _, issue := range items {
 			if !seen[issue.Key] {
 				result = append(result, issue)
@@ -185,18 +181,62 @@ func (client apiClient) listProject(ctx context.Context, projectID, userID strin
 	return inboxIssues(result), nil
 }
 
-func openWorkItemSummaries(rows []workItem, projectID, assigneeID string) ([]source.Issue, error) {
+type inboxSearch struct {
+	projectIDs                  []string
+	assigneeID, typeID, stateID string
+}
+
+type searchMatch struct {
+	In []string `json:"in"`
+}
+
+func (client apiClient) searchInbox(ctx context.Context, search inboxSearch) ([]source.Issue, error) {
+	// State IDs come from each project's workflows and are shared across its work-item types.
+	statesByProject := make([][]string, len(search.projectIDs))
+	group, discoveryContext := errgroup.WithContext(ctx)
+	group.SetLimit(concurrentProjects)
+	for index, projectID := range search.projectIDs {
+		group.Go(func() error {
+			states, err := client.openStateIDs(discoveryContext, projectID, search.typeID, search.stateID)
+			statesByProject[index] = states
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	var projects, states []string
+	for index, ids := range statesByProject {
+		if len(ids) > 0 {
+			projects = append(projects, search.projectIDs[index])
+			states = append(states, ids...)
+		}
+	}
+	if len(states) == 0 {
+		return nil, nil
+	}
+	slices.Sort(states)
+	filter := map[string]searchMatch{
+		"project.id":  {In: projects},
+		"assignee.id": {In: []string{search.assigneeID}},
+		"state.id":    {In: slices.Compact(states)},
+	}
+	if search.typeID != "" {
+		filter["type.id"] = searchMatch{In: []string{search.typeID}}
+	}
+	return client.readWorkItemPages(ctx, filter)
+}
+
+func openWorkItemSummaries(rows []workItem, filter map[string]searchMatch) ([]source.Issue, error) {
 	result := make([]source.Issue, 0, len(rows))
 	for _, row := range rows {
-		if row.Project.ID != projectID {
+		if !slices.Contains(filter["project.id"].In, row.Project.ID) {
 			return nil, fault("request-failed", "PingCode 返回的工作项不属于已配置的项目")
 		}
-		if row.Assignee.ID != assigneeID {
+		if !slices.Contains(filter["assignee.id"].In, row.Assignee.ID) || !slices.Contains(filter["state.id"].In, row.State.ID) {
 			continue
 		}
-		switch stateCategory(row.State.Type) {
-		case "todo", "doing":
-		default:
+		if !row.State.open() {
 			continue
 		}
 		issue, err := row.summary()
@@ -231,8 +271,28 @@ func inboxIssues(result []source.Issue) []source.Issue {
 	return result[:min(inboxLimit, len(result))]
 }
 
-func (client apiClient) readWorkItemPages(ctx context.Context, projectID string, query url.Values) ([][]source.Issue, error) {
-	first, err := readPage[workItem](ctx, client, workitemsPath, query, 0, pageSize)
+func (client apiClient) searchWorkItemPage(ctx context.Context, filter map[string]searchMatch, index, size int) (page[workItem], error) {
+	type payload struct {
+		Filter map[string]searchMatch `json:"filter"`
+		Index  int                    `json:"page_index"`
+		Size   int                    `json:"page_size"`
+	}
+	var reply page[workItem]
+	body, err := json.Marshal(struct {
+		Mode    string  `json:"mode"`
+		Payload payload `json:"payload"`
+	}{Mode: "query", Payload: payload{Filter: filter, Index: index, Size: size}})
+	if err != nil {
+		return reply, err
+	}
+	if err := client.read(ctx, http.MethodPost, workItemSearchPath, body, &reply); err != nil {
+		return reply, err
+	}
+	return reply, reply.validate(index)
+}
+
+func (client apiClient) readWorkItemPages(ctx context.Context, filter map[string]searchMatch) ([]source.Issue, error) {
+	first, err := client.searchWorkItemPage(ctx, filter, 0, pageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -241,9 +301,9 @@ func (client apiClient) readWorkItemPages(ctx context.Context, projectID string,
 		return nil, fault("response-too-large", "PingCode 返回的工作项过多，请缩小同步范围")
 	}
 	pages := make([][]source.Issue, pageCount)
-	pages[0], err = openWorkItemSummaries(first.Values, projectID, query.Get("assignee_id"))
+	pages[0], err = openWorkItemSummaries(first.Values, filter)
 	if err != nil || pageCount == 1 {
-		return pages, err
+		return pages[0], err
 	}
 
 	// Each completed page frees a slot for the next one. Keep results in page order for deduplication.
@@ -251,14 +311,14 @@ func (client apiClient) readWorkItemPages(ctx context.Context, projectID string,
 	group.SetLimit(concurrentWorkItemPages)
 	for index := 1; index < pageCount && pageContext.Err() == nil; index++ {
 		group.Go(func() error {
-			reply, err := readPage[workItem](pageContext, client, workitemsPath, maps.Clone(query), index, first.Size)
+			reply, err := client.searchWorkItemPage(pageContext, filter, index, first.Size)
 			if err != nil {
 				return err
 			}
 			if reply.Size != first.Size {
 				return fault("request-failed", "PingCode 返回的分页大小在查询过程中发生了变化")
 			}
-			pages[index], err = openWorkItemSummaries(reply.Values, projectID, query.Get("assignee_id"))
+			pages[index], err = openWorkItemSummaries(reply.Values, filter)
 			return err
 		})
 	}
@@ -268,7 +328,11 @@ func (client apiClient) readWorkItemPages(ctx context.Context, projectID string,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return pages, nil
+	var items []source.Issue
+	for _, entries := range pages {
+		items = append(items, entries...)
+	}
+	return items, nil
 }
 
 func (client apiClient) workItem(ctx context.Context, key string, descriptionImages bool) (workItem, error) {

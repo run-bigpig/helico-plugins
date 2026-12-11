@@ -109,6 +109,14 @@ func apiFailure(response *http.Response) error {
 }
 
 func (client apiClient) get(ctx context.Context, path string, query url.Values, result any) error {
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	return client.read(ctx, http.MethodGet, path, nil, result)
+}
+
+// read retries read-only operations, including POST work-item searches.
+func (client apiClient) read(ctx context.Context, method, path string, body []byte, result any) error {
 	if !client.token.valid() {
 		return fault("not-configured", "请先登录 PingCode")
 	}
@@ -118,14 +126,14 @@ func (client apiClient) get(ctx context.Context, path string, query url.Values, 
 		}
 		defer client.listRequests.Release(1)
 	}
-	address := client.base + path
-	if len(query) > 0 {
-		address += "?" + query.Encode()
-	}
 	for attempt := 0; ; attempt++ {
-		request, err := newGET(ctx, address, "application/json")
+		request, err := http.NewRequestWithContext(ctx, method, client.base+path, bytes.NewReader(body))
 		if err != nil {
-			return err
+			return fault("request-failed", "无效的 PingCode 请求地址")
+		}
+		request.Header.Set("Accept", "application/json")
+		if body != nil {
+			request.Header.Set("Content-Type", "application/json")
 		}
 		request.Header.Set("Authorization", "Bearer "+string(client.token))
 		response, err := client.send(request)
@@ -196,12 +204,16 @@ func readPage[T any](ctx context.Context, client apiClient, path string, query u
 	if err := client.get(ctx, path, query, &reply); err != nil {
 		return reply, err
 	}
+	return reply, reply.validate(index)
+}
+
+func (reply page[T]) validate(index int) error {
 	if reply.Index == nil || *reply.Index != index || reply.Total == nil || *reply.Total < 0 ||
 		reply.Size < 1 || reply.Size > pageSize || reply.Values == nil || len(reply.Values) > reply.Size ||
 		len(reply.Values) == 0 && !reply.last() {
-		return reply, fault("request-failed", "PingCode 返回了无效的分页数据")
+		return fault("request-failed", "PingCode 返回了无效的分页数据")
 	}
-	return reply, nil
+	return nil
 }
 
 func eachPage[T any](ctx context.Context, client apiClient, path string, query url.Values, collect func([]T) error) error {
